@@ -12,10 +12,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -54,6 +56,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.miouu.browser.data.BrowserStorage
+import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.ui.browser.AddressBar
 import com.miouu.browser.ui.browser.BookmarkEditorDialog
 import com.miouu.browser.ui.browser.BrowserMenuSheet
@@ -61,6 +64,7 @@ import com.miouu.browser.ui.browser.FloatingCapsuleBar
 import com.miouu.browser.ui.browser.HistoryScreen
 import com.miouu.browser.ui.browser.SettingsScreen
 import com.miouu.browser.ui.browser.TabManagerOverlay
+import com.miouu.browser.ui.browser.TraditionalBottomBar
 import com.miouu.browser.ui.home.HomeScreen
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.util.UrlUtils
@@ -87,6 +91,14 @@ private data class QuickBookmarkDraft(
     val pageFaviconPath: String?,
 )
 
+private class AddressBarSnapshot(
+    var title: String = "",
+    var url: String = "",
+    var isBookmarked: Boolean = false,
+    var isDesktopMode: Boolean = false,
+    var isIncognito: Boolean = false,
+)
+
 @Composable
 fun BrowserApp(
     tabManager: BrowserTabManager,
@@ -107,6 +119,7 @@ fun BrowserApp(
     var history by remember { mutableStateOf(storage.getHistory()) }
     var capsuleTransparency by remember { mutableFloatStateOf(storage.getCapsuleTransparency()) }
     var autoHideCapsuleOnScroll by remember { mutableStateOf(storage.isAutoHideCapsuleOnScroll()) }
+    var bottomBarStyle by remember { mutableStateOf(storage.getBottomBarStyle()) }
     var isEditingAddress by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showTabManager by remember { mutableStateOf(false) }
@@ -262,148 +275,197 @@ fun BrowserApp(
         }
     }
 
+    val hiddenByScroll =
+        autoHideCapsuleOnScroll && !activeTab.isHomePage && tabManager.isCapsuleHiddenByScroll
+    val showTraditionalBar =
+        bottomBarStyle == BottomBarStyle.TRADITIONAL &&
+            !isEditingAddress &&
+            !isImeVisible &&
+            !hiddenByScroll
+    val showFloatingCapsule =
+        bottomBarStyle == BottomBarStyle.FLOATING &&
+            !showTabManager &&
+            !showHistory &&
+            !showSettings &&
+            !isEditingAddress &&
+            !isImeVisible &&
+            !hiddenByScroll
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(BrowserColors.Background)
     ) {
-        // Restrained fade + subtle scale transition between Home, Webpage, and Tabs
-        AnimatedContent(
-            targetState = activeTab.id to activeTab.isHomePage,
-            transitionSpec = {
-                (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                    scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
-                    .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
-            },
-            label = "page_transition",
-            modifier = Modifier.fillMaxSize(),
-        ) { (tabId, isHomePage) ->
-            val tab = tabManager.tabs.firstOrNull { it.id == tabId } ?: activeTab
-            if (isHomePage) {
-                HomeScreen(
-                    searchEngine = searchEngine,
-                    bookmarks = bookmarks,
-                    isIncognito = tab.isIncognito,
-                    onSelectSearchEngine = { engine ->
-                        searchEngine = engine
-                        storage.saveSelectedSearchEngine(engine)
-                    },
-                    onSubmitQuery = { input ->
-                        val targetUrl = UrlUtils.resolveInputToUrl(input, searchEngine)
-                        if (targetUrl.isNotBlank()) {
-                            tabManager.loadUrl(tab, targetUrl)
-                        }
-                    },
-                    onOpenBookmark = { bookmark ->
-                        tabManager.openBookmark(tab, bookmark)
-                    },
-                    onAddBookmark = { title, rawUrl ->
-                        bookmarks = storage.addBookmark(title, rawUrl)
-                        showToast("已添加书签")
-                    },
-                    onUpdateBookmark = { bookmarkId, title, rawUrl ->
-                        bookmarks = storage.updateBookmark(bookmarkId, title, rawUrl)
-                        showToast("已更新书签")
-                    },
-                    onDeleteBookmark = { bookmark ->
-                        bookmarks = storage.removeBookmark(bookmark.id)
-                        showToast("已删除书签")
-                    },
-                )
-            } else {
-                val tabBookmarked = tab.url.isNotBlank() &&
-                    bookmarks.any { UrlUtils.isSamePageOrHost(it.url, tab.url) }
-
-                Column(modifier = Modifier.fillMaxSize()) {
-                    AddressBar(
-                        displayTitle = tab.addressBarTitle,
-                        currentUrl = tab.url,
-                        progress = tab.progress,
-                        isLoading = tab.isLoading,
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Restrained fade + subtle scale transition between Home, Webpage, and Tabs
+            AnimatedContent(
+                targetState = activeTab.id to activeTab.isHomePage,
+                transitionSpec = {
+                    (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                        .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
+                },
+                label = "page_transition",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) { (tabId, isHomePage) ->
+                val tab = tabManager.tabs.firstOrNull { it.id == tabId } ?: activeTab
+                if (isHomePage) {
+                    HomeScreen(
+                        searchEngine = searchEngine,
+                        bookmarks = bookmarks,
                         isIncognito = tab.isIncognito,
-                        isDesktopMode = tab.isDesktopMode,
-                        isBookmarked = tabBookmarked,
-                        isEditing = isEditingAddress && tab.id == activeTab.id,
-                        onStartEditing = { isEditingAddress = true },
-                        onStopEditing = { isEditingAddress = false },
-                        onToggleBookmark = ::openQuickBookmarkEditor,
-                        onSubmit = { input ->
+                        onSelectSearchEngine = { engine ->
+                            searchEngine = engine
+                            storage.saveSelectedSearchEngine(engine)
+                        },
+                        onSubmitQuery = { input ->
                             val targetUrl = UrlUtils.resolveInputToUrl(input, searchEngine)
                             if (targetUrl.isNotBlank()) {
                                 tabManager.loadUrl(tab, targetUrl)
                             }
                         },
+                        onOpenBookmark = { bookmark ->
+                            tabManager.openBookmark(tab, bookmark)
+                        },
+                        onAddBookmark = { title, rawUrl ->
+                            bookmarks = storage.addBookmark(title, rawUrl)
+                            showToast("已添加书签")
+                        },
+                        onUpdateBookmark = { bookmarkId, title, rawUrl ->
+                            bookmarks = storage.updateBookmark(bookmarkId, title, rawUrl)
+                            showToast("已更新书签")
+                        },
+                        onDeleteBookmark = { bookmark ->
+                            bookmarks = storage.removeBookmark(bookmark.id)
+                            showToast("已删除书签")
+                        },
+                        isTraditionalBottomBar = bottomBarStyle == BottomBarStyle.TRADITIONAL,
                     )
+                } else {
+                    val isLiveWebTab = tab.id == tabId && !tab.isHomePage
+                    val barSnapshot = remember { AddressBarSnapshot() }
+                    if (isLiveWebTab) {
+                        val liveTitle = tab.addressBarTitle
+                        if (liveTitle.isNotBlank() || tab.url.isBlank()) {
+                            barSnapshot.title = liveTitle
+                        }
+                        barSnapshot.url = tab.url
+                        barSnapshot.isBookmarked = tab.url.isNotBlank() &&
+                            bookmarks.any { UrlUtils.isSamePageOrHost(it.url, tab.url) }
+                        barSnapshot.isDesktopMode = tab.isDesktopMode
+                        barSnapshot.isIncognito = tab.isIncognito
+                    }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .imePadding()
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                FrameLayout(ctx).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                    )
-                                    setBackgroundColor(android.graphics.Color.WHITE)
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        AddressBar(
+                            displayTitle = barSnapshot.title,
+                            currentUrl = barSnapshot.url,
+                            progress = if (isLiveWebTab) tab.progress else 0,
+                            isLoading = if (isLiveWebTab) tab.isLoading else false,
+                            isIncognito = barSnapshot.isIncognito,
+                            isDesktopMode = barSnapshot.isDesktopMode,
+                            isBookmarked = barSnapshot.isBookmarked,
+                            isEditing = isEditingAddress && isLiveWebTab && tab.id == activeTab.id,
+                            onStartEditing = { isEditingAddress = true },
+                            onStopEditing = { isEditingAddress = false },
+                            onToggleBookmark = ::openQuickBookmarkEditor,
+                            onSubmit = { input ->
+                                val targetUrl = UrlUtils.resolveInputToUrl(input, searchEngine)
+                                if (targetUrl.isNotBlank()) {
+                                    tabManager.loadUrl(tab, targetUrl)
                                 }
                             },
-                            update = { container ->
-                                if (tab.isHomePage) {
-                                    container.removeAllViews()
-                                    return@AndroidView
-                                }
-                                val webView = tabManager.getOrCreateWebView(tab)
-                                if (webView.parent !== container) {
-                                    (webView.parent as? ViewGroup)?.removeView(webView)
-                                    container.removeAllViews()
-                                    container.addView(
-                                        webView,
-                                        FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ),
-                                    )
-                                }
-                                if (tab.id == activeTab.id) {
-                                    webView.onResume()
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
                         )
 
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = isEditingAddress && tab.id == activeTab.id,
-                            enter = fadeIn(tween(150)),
-                            exit = fadeOut(tween(120)),
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .imePadding()
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.08f))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { isEditingAddress = false }
+                            AndroidView(
+                                factory = { ctx ->
+                                    FrameLayout(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                        )
+                                        setBackgroundColor(android.graphics.Color.WHITE)
+                                    }
+                                },
+                                update = { container ->
+                                    if (tab.isHomePage) {
+                                        container.removeAllViews()
+                                        return@AndroidView
+                                    }
+                                    val webView = tabManager.getOrCreateWebView(tab)
+                                    if (webView.parent !== container) {
+                                        (webView.parent as? ViewGroup)?.removeView(webView)
+                                        container.removeAllViews()
+                                        container.addView(
+                                            webView,
+                                            FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ),
+                                        )
+                                    }
+                                    if (tab.id == activeTab.id) {
+                                        webView.onResume()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
                             )
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isEditingAddress && tab.id == activeTab.id,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(120)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.08f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { isEditingAddress = false }
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        val hiddenByScroll =
-            autoHideCapsuleOnScroll && !activeTab.isHomePage && tabManager.isCapsuleHiddenByScroll
-        val showFloatingCapsule =
-            !showTabManager &&
-                !showHistory &&
-                !showSettings &&
-                !isEditingAddress &&
-                !isImeVisible &&
-                !hiddenByScroll
+            AnimatedVisibility(
+                visible = showTraditionalBar,
+                enter = expandVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = shrinkVertically(
+                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(tween(150, easing = FastOutSlowInEasing)),
+            ) {
+                TraditionalBottomBar(
+                    canGoBack = !activeTab.isHomePage && activeTab.canGoBack,
+                    canRefresh = !activeTab.isHomePage,
+                    isLoading = activeTab.isLoading,
+                    tabCount = tabManager.tabs.size,
+                    onBackClick = { tabManager.goBack(activeTab) },
+                    onNewTabClick = { tabManager.createNewTab(switchToNew = true) },
+                    onMenuClick = { showMenuSheet = true },
+                    onTabsClick = {
+                        tabManager.captureActiveTabThumbnail()
+                        showTabManager = true
+                    },
+                    onRefreshClick = { tabManager.reloadOrStop(activeTab) },
+                )
+            }
+        }
 
         AnimatedVisibility(
             visible = showFloatingCapsule,
@@ -483,9 +545,15 @@ fun BrowserApp(
             modifier = Modifier.fillMaxSize(),
         ) {
             SettingsScreen(
+                bottomBarStyle = bottomBarStyle,
                 autoHideCapsuleOnScroll = autoHideCapsuleOnScroll,
                 capsuleTransparency = capsuleTransparency,
                 historyCount = history.size,
+                onBottomBarStyleChange = { style ->
+                    bottomBarStyle = style
+                    storage.saveBottomBarStyle(style)
+                    tabManager.resetCapsuleScrollVisibility()
+                },
                 onToggleAutoHideCapsule = { enabled ->
                     autoHideCapsuleOnScroll = enabled
                     storage.saveAutoHideCapsuleOnScroll(enabled)

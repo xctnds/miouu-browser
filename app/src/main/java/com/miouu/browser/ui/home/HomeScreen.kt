@@ -101,6 +101,7 @@ fun HomeScreen(
     onAddBookmark: (title: String, url: String) -> Unit,
     onUpdateBookmark: (bookmarkId: String, title: String, url: String) -> Unit,
     onDeleteBookmark: (Bookmark) -> Unit,
+    isTraditionalBottomBar: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
@@ -155,7 +156,7 @@ fun HomeScreen(
                 start = 20.dp,
                 end = 20.dp,
                 top = statusBarTop,
-                bottom = navBarBottom + 108.dp,
+                bottom = if (isTraditionalBottomBar) 24.dp else navBarBottom + 108.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

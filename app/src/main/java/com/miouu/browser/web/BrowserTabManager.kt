@@ -696,6 +696,16 @@ class BrowserTabManager(
                         switchToNew = true,
                         incognito = tab.isIncognito,
                     )
+                    val hitResult = view?.hitTestResult
+                    val targetUrl = hitResult?.extra?.takeIf { extra ->
+                        (hitResult.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                            hitResult.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                            UrlUtils.isWebUrl(extra)
+                    }
+                    if (!targetUrl.isNullOrBlank()) {
+                        popupTab.url = targetUrl
+                        popupTab.title = UrlUtils.extractDisplayHost(targetUrl)
+                    }
                     popupTab.isHomePage = false
                     popupTab.isLoading = true
                     popupTab.progress = 10

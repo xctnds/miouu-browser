@@ -198,7 +198,7 @@ private fun CapsuleIconButton(
 }
 
 @Composable
-private fun TabCountIcon(count: Int) {
+internal fun TabCountIcon(count: Int) {
     val label = if (count > 99) "99" else count.coerceAtLeast(1).toString()
     Box(
         modifier = Modifier

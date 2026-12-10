@@ -223,7 +223,7 @@ fun AddressBar(
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Text(
-                                text = displayTitle.ifBlank { "浏览器" },
+                                text = displayTitle,
                                 color = BrowserColors.TextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,

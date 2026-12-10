@@ -21,9 +21,9 @@
   - 主页四列书签网格，长按进入晃动编辑模式：点击右上角 `×` 删除，点击图标编辑名称与网址。
   - 网页地址栏星标与菜单快捷收藏均支持弹窗自定义名称与网址。
   - 自动抓取并视觉归一化网站图标，支持高分 `apple-touch-icon`、常规栅格图标以及 **SVG / `data:image/svg+xml`** 图标（通过 WebView Canvas 渲染）。
-- **悬浮底部胶囊栏**
-  - 集成返回、新建标签、菜单、多标签切换、刷新/停止等高频操作。
-  - 支持上滑隐藏、下滑恢复显示（包含不可滚动网页的手势识别），并可在设置中自定义胶囊透明度。
+- **双样式底部导航栏（悬浮 / 传统）**
+  - 支持在「设置」中切换**悬浮底栏**（悬浮胶囊样式，支持自定义菜单栏透明度）与**传统底栏**（紧凑贴底通栏，不遮挡网页底部内容，切换后自动隐藏透明度设置）。
+  - 集成返回、新建标签、菜单、多标签切换、刷新/停止等高频操作，均支持上滑隐藏、下滑恢复显示（包含不可滚动网页的手势识别）。
 - **多标签、桌面版与无痕模式**
   - 卡片式标签管理页，支持缩略图预览、切换、关闭单个或全部标签。
   - 支持一键切换桌面版 UA、开启无痕浏览（不记录历史与登录态），正常模式下自动持久化 Cookie 登录状态。
@@ -67,11 +67,11 @@ Windows PowerShell 下请将 `./gradlew` 替换为 `.\gradlew.bat`。
 app/src/main/java/com/miouu/browser/
 ├── MainActivity.kt                  # 入口 Activity 与生命周期/文件选择桥接
 ├── data/BrowserStorage.kt           # 书签、历史记录与偏好设置持久化
-├── model/                           # Bookmark、HistoryItem、SearchEngine 数据模型
+├── model/                           # Bookmark、BottomBarStyle、HistoryItem、SearchEngine 数据模型
 ├── ui/
 │   ├── BrowserApp.kt                # 应用主容器、路由与状态协调
 │   ├── home/HomeScreen.kt           # 极简主页、搜索栏与书签编辑网格
-│   ├── browser/                     # 地址栏、悬浮胶囊、菜单、多标签、历史与设置页
+│   ├── browser/                     # 地址栏、悬浮/传统底栏、菜单、多标签、历史与设置页
 │   └── theme/                       # 极简配色主题与内置矢量图标
 ├── util/                            # URL 解析与 Favicon 抓取/归一化工具
 └── web/                             # BrowserTab 与 WebView 生命周期管理

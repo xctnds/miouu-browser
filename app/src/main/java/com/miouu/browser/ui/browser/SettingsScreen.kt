@@ -1,8 +1,17 @@
 package com.miouu.browser.ui.browser
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miouu.browser.data.BrowserStorage
+import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import kotlin.math.roundToInt
@@ -70,9 +80,11 @@ private enum class PendingClearAction(
 
 @Composable
 fun SettingsScreen(
+    bottomBarStyle: BottomBarStyle,
     autoHideCapsuleOnScroll: Boolean,
     capsuleTransparency: Float,
     historyCount: Int,
+    onBottomBarStyleChange: (BottomBarStyle) -> Unit,
     onToggleAutoHideCapsule: (Boolean) -> Unit,
     onCapsuleTransparencyChange: (Float) -> Unit,
     onClearHistory: () -> Unit,
@@ -123,7 +135,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 16.dp),
         ) {
-            SettingsSectionLabel("胶囊与交互")
+            SettingsSectionLabel("底栏与交互")
 
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -132,6 +144,92 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = BrowserIcons.BottomBar,
+                                contentDescription = null,
+                                tint = BrowserColors.TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "底栏样式",
+                                    color = BrowserColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = if (bottomBarStyle == BottomBarStyle.FLOATING) {
+                                        "悬浮胶囊样式，支持调节菜单栏透明度"
+                                    } else {
+                                        "贴底通栏样式，不遮挡网页底部内容"
+                                    },
+                                    color = BrowserColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = BrowserColors.Background,
+                            border = BorderStroke(1.dp, BrowserColors.Border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 32.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                BottomBarStyle.entries.forEach { style ->
+                                    val selected = bottomBarStyle == style
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(
+                                                if (selected) BrowserColors.TextPrimary else Color.Transparent
+                                            )
+                                            .clickable {
+                                                if (!selected) {
+                                                    onBottomBarStyleChange(style)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = style.displayName,
+                                            color = if (selected) {
+                                                BrowserColors.Background
+                                            } else {
+                                                BrowserColors.TextSecondary
+                                            },
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -149,13 +247,13 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "滑动隐藏胶囊",
+                                text = "滑动隐藏底栏",
                                 color = BrowserColors.TextPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "上滑浏览网页时隐藏底部胶囊，下滑恢复",
+                                text = "上滑浏览网页时隐藏底栏，下滑恢复",
                                 color = BrowserColors.TextSecondary,
                                 fontSize = 12.sp,
                             )
@@ -173,53 +271,65 @@ fun SettingsScreen(
                         )
                     }
 
-                    HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
-
-                    val percent = (capsuleTransparency * 100f).roundToInt()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp, bottom = 4.dp),
+                    AnimatedVisibility(
+                        visible = bottomBarStyle == BottomBarStyle.FLOATING,
+                        enter = expandVertically(
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        ) + fadeOut(tween(140, easing = FastOutSlowInEasing)),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = BrowserIcons.Opacity,
-                                contentDescription = null,
-                                tint = BrowserColors.TextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = "胶囊透明度",
-                                color = BrowserColors.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${percent}%",
-                                color = BrowserColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
 
-                        Slider(
-                            value = capsuleTransparency.coerceIn(0f, BrowserStorage.MAX_CAPSULE_TRANSPARENCY),
-                            onValueChange = onCapsuleTransparencyChange,
-                            valueRange = 0f..BrowserStorage.MAX_CAPSULE_TRANSPARENCY,
-                            colors = SliderDefaults.colors(
-                                thumbColor = BrowserColors.TextPrimary,
-                                activeTrackColor = BrowserColors.TextPrimary,
-                                inactiveTrackColor = BrowserColors.Border,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 28.dp),
-                        )
+                            val percent = (capsuleTransparency * 100f).roundToInt()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = BrowserIcons.Opacity,
+                                        contentDescription = null,
+                                        tint = BrowserColors.TextPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = "菜单栏透明度",
+                                        color = BrowserColors.TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${percent}%",
+                                        color = BrowserColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                Slider(
+                                    value = capsuleTransparency.coerceIn(0f, BrowserStorage.MAX_CAPSULE_TRANSPARENCY),
+                                    onValueChange = onCapsuleTransparencyChange,
+                                    valueRange = 0f..BrowserStorage.MAX_CAPSULE_TRANSPARENCY,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = BrowserColors.TextPrimary,
+                                        activeTrackColor = BrowserColors.TextPrimary,
+                                        inactiveTrackColor = BrowserColors.Border,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 28.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

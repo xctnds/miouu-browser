@@ -2,6 +2,7 @@ package com.miouu.browser.data
 
 import android.content.Context
 import com.miouu.browser.model.Bookmark
+import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.model.HistoryItem
 import com.miouu.browser.model.SearchEngine
 import com.miouu.browser.util.FaviconFetcher
@@ -48,6 +49,14 @@ class BrowserStorage(context: Context) {
 
     fun saveAutoHideCapsuleOnScroll(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_HIDE_CAPSULE_ON_SCROLL, enabled).apply()
+    }
+
+    fun getBottomBarStyle(): BottomBarStyle {
+        return BottomBarStyle.fromId(prefs.getString(KEY_BOTTOM_BAR_STYLE, BottomBarStyle.FLOATING.id))
+    }
+
+    fun saveBottomBarStyle(style: BottomBarStyle) {
+        prefs.edit().putString(KEY_BOTTOM_BAR_STYLE, style.id).apply()
     }
 
     fun getBookmarks(): List<Bookmark> {
@@ -503,6 +512,7 @@ class BrowserStorage(context: Context) {
         private const val KEY_SEARCH_ENGINE = "selected_search_engine"
         private const val KEY_CAPSULE_TRANSPARENCY = "capsule_transparency"
         private const val KEY_AUTO_HIDE_CAPSULE_ON_SCROLL = "auto_hide_capsule_on_scroll"
+        private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
 
         private const val MAX_HISTORY_ITEMS = 500
 

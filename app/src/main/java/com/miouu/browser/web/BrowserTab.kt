@@ -41,6 +41,8 @@ class BrowserTab(
     val addressBarTitle: String
         get() = when {
             title.isNotBlank() && !title.equals("about:blank", ignoreCase = true) -> title
-            else -> UrlUtils.extractDisplayHost(url).ifBlank { "浏览器" }
+            else -> UrlUtils.extractDisplayHost(url).ifBlank {
+                url.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }.orEmpty()
+            }
         }
 }

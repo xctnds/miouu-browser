@@ -419,4 +419,23 @@ object BrowserIcons {
             verticalLineTo(13f)
         }
     }
+
+    val BottomBar: ImageVector by lazy {
+        strokeIcon("BottomBar", strokeWidth = 1.8f) {
+            // Rounded screen frame
+            moveTo(6f, 4f)
+            horizontalLineTo(18f)
+            arcTo(2f, 2f, 0f, false, true, 20f, 6f)
+            verticalLineTo(18f)
+            arcTo(2f, 2f, 0f, false, true, 18f, 20f)
+            horizontalLineTo(6f)
+            arcTo(2f, 2f, 0f, false, true, 4f, 18f)
+            verticalLineTo(6f)
+            arcTo(2f, 2f, 0f, false, true, 6f, 4f)
+            close()
+            // Docked bottom bar divider
+            moveTo(4f, 15.5f)
+            horizontalLineTo(20f)
+        }
+    }
 }
