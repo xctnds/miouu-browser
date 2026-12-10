@@ -71,11 +71,13 @@ data class FaviconCapturedEvent(
     val sourceBookmarkId: String?,
     val pageUrl: String,
     val iconPath: String,
+    val isIncognito: Boolean = false,
 )
 
 data class HistoryRecordEvent(
     val title: String,
     val url: String,
+    val iconPath: String? = null,
 )
 
 private data class QuickBookmarkDraft(
@@ -214,12 +216,25 @@ fun BrowserApp(
             if (updated != null) {
                 bookmarks = updated
             }
+            if (!event.isIncognito) {
+                val updatedHistory = storage.updateHistoryIcon(
+                    pageUrl = event.pageUrl,
+                    iconPath = event.iconPath,
+                )
+                if (updatedHistory != null) {
+                    history = updatedHistory
+                }
+            }
         }
     }
 
     LaunchedEffect(historyEvents) {
         historyEvents.collect { event ->
-            history = storage.addHistoryEntry(title = event.title, url = event.url)
+            history = storage.addHistoryEntry(
+                title = event.title,
+                url = event.url,
+                iconPath = event.iconPath,
+            )
         }
     }
 

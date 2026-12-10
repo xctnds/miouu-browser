@@ -51,6 +51,66 @@ object FaviconFetcher {
         runCatching { File(path).delete() }
     }
 
+    /**
+     * Scans the local favicon cache directory once and maps each host hash prefix
+     * to the sharpest (and newest) cached icon file path.
+     */
+    fun buildCachedIconIndex(context: Context): Map<String, String> {
+        val dir = File(context.applicationContext.filesDir, DIR_NAME)
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".png", ignoreCase = true)
+        } ?: return emptyMap()
+
+        val bestByHash = HashMap<String, File>(files.size)
+        for (file in files) {
+            val hash = file.nameWithoutExtension.substringBefore('_')
+            if (hash.isBlank()) continue
+            val existing = bestByHash[hash]
+            if (existing == null || isBetterCachedFile(file, existing)) {
+                bestByHash[hash] = file
+            }
+        }
+        return bestByHash.mapValues { (_, file) -> file.absolutePath }
+    }
+
+    fun lookupCachedIcon(iconIndex: Map<String, String>, pageUrl: String): String? {
+        if (iconIndex.isEmpty()) return null
+        val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { return null }
+        val path = iconIndex[sha256(baseHost)] ?: return null
+        return path.takeIf { File(it).exists() }
+    }
+
+    fun findCachedIconPath(context: Context, pageUrl: String): String? {
+        val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { return null }
+        val dir = File(context.applicationContext.filesDir, DIR_NAME)
+        if (!dir.exists()) return null
+        val hash = sha256(baseHost)
+        val prefix = "${hash}_"
+        val exactName = "$hash.png"
+        val candidates = dir.listFiles { file ->
+            file.isFile &&
+                file.name.endsWith(".png", ignoreCase = true) &&
+                (file.name.startsWith(prefix) || file.name == exactName)
+        } ?: return null
+
+        var best: File? = null
+        for (file in candidates) {
+            if (best == null || isBetterCachedFile(file, best)) {
+                best = file
+            }
+        }
+        return best?.absolutePath
+    }
+
+    private fun isBetterCachedFile(candidate: File, current: File): Boolean {
+        val candidateQuality = parseIconQuality(candidate.absolutePath)
+        val currentQuality = parseIconQuality(current.absolutePath)
+        if (candidateQuality != currentQuality) {
+            return candidateQuality > currentQuality
+        }
+        return candidate.lastModified() > current.lastModified()
+    }
+
     fun saveDataUrlIcon(context: Context, pageUrl: String, dataUrl: String): String? {
         val bitmap = decodeDataUriBitmap(dataUrl) ?: return null
         return try {

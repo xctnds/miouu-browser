@@ -62,17 +62,24 @@ class MainActivity : ComponentActivity() {
         tabManager = BrowserTabManager(
             context = this,
             onMessage = { message -> toastEvents.tryEmit(message) },
-            onFaviconCaptured = { sourceBookmarkId, pageUrl, iconPath ->
+            onFaviconCaptured = { sourceBookmarkId, pageUrl, iconPath, isIncognito ->
                 faviconEvents.tryEmit(
                     FaviconCapturedEvent(
                         sourceBookmarkId = sourceBookmarkId,
                         pageUrl = pageUrl,
                         iconPath = iconPath,
+                        isIncognito = isIncognito,
                     )
                 )
             },
-            onHistoryRecorded = { title, pageUrl ->
-                historyEvents.tryEmit(HistoryRecordEvent(title = title, url = pageUrl))
+            onHistoryRecorded = { title, pageUrl, iconPath ->
+                historyEvents.tryEmit(
+                    HistoryRecordEvent(
+                        title = title,
+                        url = pageUrl,
+                        iconPath = iconPath,
+                    )
+                )
             },
             onFileChooserRequest = { callback, acceptTypes, allowMultiple ->
                 pendingFileCallback?.onReceiveValue(null)

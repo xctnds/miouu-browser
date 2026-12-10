@@ -1,6 +1,10 @@
 package com.miouu.browser.ui.browser
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,14 +38,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.miouu.browser.R
 import com.miouu.browser.model.HistoryItem
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.util.UrlUtils
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -205,7 +217,41 @@ private fun HistoryItemRow(
     onDelete: () -> Unit,
 ) {
     val host = remember(item.url) { UrlUtils.extractDisplayHost(item.url).ifBlank { item.url } }
+    val normalizedHost = remember(item.url) { UrlUtils.extractNormalizedHost(item.url) }
     val timeText = remember(item.visitedAt) { formatHistoryTime(item.visitedAt) }
+    val builtInIconRes = remember(normalizedHost) {
+        when {
+            normalizedHost == "google.com" ||
+                normalizedHost.endsWith(".google.com") ||
+                normalizedHost.startsWith("google.") -> R.drawable.ic_search_google
+            normalizedHost == "bilibili.com" || normalizedHost.endsWith(".bilibili.com") ->
+                R.drawable.ic_bookmark_bilibili
+            normalizedHost == "bing.com" || normalizedHost.endsWith(".bing.com") ->
+                R.drawable.ic_search_bing
+            else -> null
+        }
+    }
+    val faviconBitmap = remember(item.iconPath, builtInIconRes) {
+        if (builtInIconRes != null) {
+            null
+        } else {
+            item.iconPath?.let { HistoryFaviconCache.getOrLoad(it) }
+        }
+    }
+    val badgeColor = remember(host) {
+        when {
+            host.contains("google", ignoreCase = true) -> Color(0xFF4285F4)
+            host.contains("bilibili", ignoreCase = true) -> Color(0xFFFB7299)
+            host.contains("github", ignoreCase = true) -> Color(0xFF111827)
+            host.contains("bing", ignoreCase = true) -> Color(0xFF008373)
+            host.contains("baidu", ignoreCase = true) -> Color(0xFF2932E1)
+            else -> BrowserColors.TextPrimary
+        }
+    }
+    val badgeLetter = remember(item.title, host) {
+        val raw = item.title.trim().ifBlank { host }
+        raw.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+    }
 
     Row(
         modifier = Modifier
@@ -218,15 +264,47 @@ private fun HistoryItemRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(BrowserColors.SurfaceMuted),
+                .background(BrowserColors.SurfaceMuted)
+                .border(0.5.dp, BrowserColors.Border, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = BrowserIcons.Globe,
-                contentDescription = null,
-                tint = BrowserColors.TextSecondary,
-                modifier = Modifier.size(16.dp),
-            )
+            when {
+                builtInIconRes != null -> {
+                    Image(
+                        painter = painterResource(id = builtInIconRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                faviconBitmap != null -> {
+                    Image(
+                        bitmap = faviconBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeLetter,
+                            color = badgeColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -273,6 +351,21 @@ private fun HistoryItemRow(
                 modifier = Modifier.size(16.dp),
             )
         }
+    }
+}
+
+private object HistoryFaviconCache {
+    private val cache = LruCache<String, ImageBitmap>(64)
+
+    fun getOrLoad(path: String): ImageBitmap? {
+        if (path.isBlank()) return null
+        cache.get(path)?.let { return it }
+        if (!File(path).exists()) return null
+        val decoded = runCatching {
+            BitmapFactory.decodeFile(path)?.asImageBitmap()
+        }.getOrNull() ?: return null
+        cache.put(path, decoded)
+        return decoded
     }
 }
 

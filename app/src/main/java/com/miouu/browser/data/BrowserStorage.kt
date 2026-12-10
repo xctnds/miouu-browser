@@ -13,7 +13,8 @@ import java.util.UUID
 
 class BrowserStorage(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(
         PREFS_NAME,
         Context.MODE_PRIVATE
     )
@@ -151,14 +152,7 @@ class BrowserStorage(context: Context) {
             }
         }
         saveBookmarks(updated)
-        if (oldIconPaths.isNotEmpty()) {
-            val activePaths = updated.mapNotNull { it.iconPath }.toSet()
-            oldIconPaths.forEach { oldPath ->
-                if (oldPath !in activePaths) {
-                    FaviconFetcher.deleteFileQuietly(oldPath)
-                }
-            }
-        }
+        cleanupOrphanedIcons(oldIconPaths, bookmarks = updated)
         return updated
     }
 
@@ -195,13 +189,7 @@ class BrowserStorage(context: Context) {
 
         if (!changed) return null
         saveBookmarks(updated)
-
-        val activePaths = updated.mapNotNull { it.iconPath }.toSet()
-        replacedPaths.forEach { oldPath ->
-            if (oldPath !in activePaths) {
-                FaviconFetcher.deleteFileQuietly(oldPath)
-            }
-        }
+        cleanupOrphanedIcons(replacedPaths, bookmarks = updated)
         return updated
     }
 
@@ -224,8 +212,27 @@ class BrowserStorage(context: Context) {
     }
 
     private fun cleanupRemovedIcons(removed: List<Bookmark>, remaining: List<Bookmark>) {
-        val activePaths = remaining.mapNotNull { it.iconPath }.toSet()
-        removed.mapNotNull { it.iconPath }.forEach { oldPath ->
+        cleanupOrphanedIcons(
+            candidatePaths = removed.mapNotNull { it.iconPath },
+            bookmarks = remaining,
+        )
+    }
+
+    private fun cleanupOrphanedIcons(
+        candidatePaths: Collection<String>,
+        bookmarks: List<Bookmark> = getBookmarks(),
+        history: List<HistoryItem> = readRawHistory(),
+    ) {
+        if (candidatePaths.isEmpty()) return
+        val activePaths = buildSet {
+            bookmarks.forEach { bookmark ->
+                bookmark.iconPath?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            history.forEach { item ->
+                item.iconPath?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+        candidatePaths.distinct().forEach { oldPath ->
             if (oldPath !in activePaths) {
                 FaviconFetcher.deleteFileQuietly(oldPath)
             }
@@ -262,6 +269,144 @@ class BrowserStorage(context: Context) {
     )
 
     fun getHistory(): List<HistoryItem> {
+        val raw = readRawHistory()
+        if (raw.isEmpty() || raw.none { it.iconPath == null }) return raw
+
+        val bookmarkIconsByHost = buildBookmarkIconMap()
+        val cachedIconIndex = FaviconFetcher.buildCachedIconIndex(appContext)
+        var changed = false
+        val backfilled = raw.map { item ->
+            if (item.iconPath != null) {
+                item
+            } else {
+                val host = UrlUtils.extractNormalizedHost(item.url)
+                val resolved = bookmarkIconsByHost[host]
+                    ?: FaviconFetcher.lookupCachedIcon(cachedIconIndex, item.url)
+                if (resolved != null) {
+                    changed = true
+                    item.copy(iconPath = resolved)
+                } else {
+                    item
+                }
+            }
+        }
+        if (changed) {
+            saveHistory(backfilled)
+        }
+        return backfilled
+    }
+
+    fun addHistoryEntry(
+        title: String,
+        url: String,
+        iconPath: String? = null,
+        visitedAt: Long = System.currentTimeMillis(),
+    ): List<HistoryItem> {
+        val trimmedUrl = url.trim()
+        if (!UrlUtils.isWebUrl(trimmedUrl)) return getHistory()
+        val displayTitle = title.trim().ifBlank {
+            UrlUtils.extractDisplayHost(trimmedUrl).ifBlank { trimmedUrl }
+        }
+        val current = readRawHistory().toMutableList()
+        val resolvedIconPath = resolveIconPathForUrl(
+            url = trimmedUrl,
+            candidatePath = iconPath,
+            existingHistory = current,
+        )
+        // Deduplicate immediately repeated visits to the exact same URL (e.g. reload or late title update)
+        val top = current.firstOrNull()
+        val replacedPaths = mutableListOf<String>()
+        if (top != null && top.url.equals(trimmedUrl, ignoreCase = true) &&
+            (visitedAt - top.visitedAt) in 0L..60_000L
+        ) {
+            val nextIconPath = if (resolvedIconPath != null &&
+                FaviconFetcher.shouldReplaceIcon(top.iconPath, resolvedIconPath)
+            ) {
+                top.iconPath?.takeIf { it != resolvedIconPath }?.let(replacedPaths::add)
+                resolvedIconPath
+            } else {
+                top.iconPath
+            }
+            current[0] = top.copy(
+                title = displayTitle,
+                visitedAt = visitedAt,
+                iconPath = nextIconPath,
+            )
+        } else {
+            current.add(
+                0,
+                HistoryItem(
+                    id = UUID.randomUUID().toString(),
+                    title = displayTitle,
+                    url = trimmedUrl,
+                    visitedAt = visitedAt,
+                    iconPath = resolvedIconPath,
+                )
+            )
+        }
+        val trimmedList = if (current.size > MAX_HISTORY_ITEMS) {
+            current.subList(MAX_HISTORY_ITEMS, current.size)
+                .mapNotNull { it.iconPath }
+                .let(replacedPaths::addAll)
+            current.subList(0, MAX_HISTORY_ITEMS).toList()
+        } else {
+            current.toList()
+        }
+        saveHistory(trimmedList)
+        cleanupOrphanedIcons(replacedPaths, history = trimmedList)
+        return trimmedList
+    }
+
+    fun updateHistoryIcon(
+        pageUrl: String,
+        iconPath: String,
+    ): List<HistoryItem>? {
+        if (iconPath.isBlank() || !File(iconPath).exists()) return null
+        val current = readRawHistory()
+        if (current.isEmpty()) return null
+        val pageHost = UrlUtils.extractNormalizedHost(pageUrl)
+        var changed = false
+        val replacedPaths = mutableListOf<String>()
+
+        val updated = current.map { item ->
+            val matchedByUrl = UrlUtils.isSamePageOrHost(item.url, pageUrl)
+            val itemHost = UrlUtils.extractNormalizedHost(item.url)
+            val matchedByHost = pageHost.isNotBlank() && pageHost == itemHost
+
+            if ((matchedByUrl || matchedByHost) &&
+                FaviconFetcher.shouldReplaceIcon(item.iconPath, iconPath)
+            ) {
+                changed = true
+                item.iconPath?.takeIf { it != iconPath }?.let(replacedPaths::add)
+                item.copy(iconPath = iconPath)
+            } else {
+                item
+            }
+        }
+
+        if (!changed) return null
+        saveHistory(updated)
+        cleanupOrphanedIcons(replacedPaths, history = updated)
+        return updated
+    }
+
+    fun removeHistoryItem(id: String): List<HistoryItem> {
+        val current = readRawHistory()
+        val removedPaths = current.filter { it.id == id }.mapNotNull { it.iconPath }
+        val updated = current.filterNot { it.id == id }
+        saveHistory(updated)
+        cleanupOrphanedIcons(removedPaths, history = updated)
+        return updated
+    }
+
+    fun clearHistory(): List<HistoryItem> {
+        val removedPaths = readRawHistory().mapNotNull { it.iconPath }
+        prefs.edit().remove(KEY_HISTORY).apply()
+        cleanupOrphanedIcons(removedPaths, history = emptyList())
+        return emptyList()
+    }
+
+    private fun readRawHistory(): List<HistoryItem> {
         val rawJson = prefs.getString(KEY_HISTORY, null)
         if (rawJson.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -273,6 +418,8 @@ class BrowserStorage(context: Context) {
                     val title = obj.optString("title")
                     val url = obj.optString("url")
                     val visitedAt = obj.optLong("visitedAt", 0L)
+                    val iconPath = obj.optString("iconPath")
+                        .takeIf { it.isNotBlank() && File(it).exists() }
                     if (url.isNotBlank() && visitedAt > 0L) {
                         add(
                             HistoryItem(
@@ -280,6 +427,7 @@ class BrowserStorage(context: Context) {
                                 title = title.ifBlank { UrlUtils.extractDisplayHost(url).ifBlank { url } },
                                 url = url,
                                 visitedAt = visitedAt,
+                                iconPath = iconPath,
                             )
                         )
                     }
@@ -288,52 +436,47 @@ class BrowserStorage(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun addHistoryEntry(
-        title: String,
+    private fun buildBookmarkIconMap(): Map<String, String> {
+        val map = HashMap<String, String>()
+        getBookmarks().forEach { bookmark ->
+            val path = bookmark.iconPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: return@forEach
+            val host = UrlUtils.extractNormalizedHost(bookmark.url)
+            if (host.isNotBlank()) {
+                val existing = map[host]
+                if (existing == null || FaviconFetcher.shouldReplaceIcon(existing, path)) {
+                    map[host] = path
+                }
+            }
+        }
+        return map
+    }
+
+    private fun resolveIconPathForUrl(
         url: String,
-        visitedAt: Long = System.currentTimeMillis(),
-    ): List<HistoryItem> {
-        val trimmedUrl = url.trim()
-        if (!UrlUtils.isWebUrl(trimmedUrl)) return getHistory()
-        val displayTitle = title.trim().ifBlank {
-            UrlUtils.extractDisplayHost(trimmedUrl).ifBlank { trimmedUrl }
+        candidatePath: String?,
+        existingHistory: List<HistoryItem>,
+    ): String? {
+        if (!candidatePath.isNullOrBlank() && File(candidatePath).exists()) {
+            return candidatePath
         }
-        val current = getHistory().toMutableList()
-        // Deduplicate immediately repeated visits to the exact same URL (e.g. reload or late title update)
-        val top = current.firstOrNull()
-        if (top != null && top.url.equals(trimmedUrl, ignoreCase = true) &&
-            (visitedAt - top.visitedAt) in 0L..60_000L
-        ) {
-            current[0] = top.copy(title = displayTitle, visitedAt = visitedAt)
-        } else {
-            current.add(
-                0,
-                HistoryItem(
-                    id = UUID.randomUUID().toString(),
-                    title = displayTitle,
-                    url = trimmedUrl,
-                    visitedAt = visitedAt,
-                )
-            )
-        }
-        val trimmedList = if (current.size > MAX_HISTORY_ITEMS) {
-            current.subList(0, MAX_HISTORY_ITEMS).toList()
-        } else {
-            current.toList()
-        }
-        saveHistory(trimmedList)
-        return trimmedList
-    }
+        val host = UrlUtils.extractNormalizedHost(url)
+        if (host.isNotBlank()) {
+            val fromHistory = existingHistory.firstOrNull { item ->
+                !item.iconPath.isNullOrBlank() &&
+                    UrlUtils.extractNormalizedHost(item.url) == host &&
+                    File(item.iconPath).exists()
+            }?.iconPath
+            if (fromHistory != null) return fromHistory
 
-    fun removeHistoryItem(id: String): List<HistoryItem> {
-        val updated = getHistory().filterNot { it.id == id }
-        saveHistory(updated)
-        return updated
-    }
-
-    fun clearHistory(): List<HistoryItem> {
-        prefs.edit().remove(KEY_HISTORY).apply()
-        return emptyList()
+            val fromBookmark = getBookmarks().firstOrNull { bookmark ->
+                !bookmark.iconPath.isNullOrBlank() &&
+                    UrlUtils.extractNormalizedHost(bookmark.url) == host &&
+                    File(bookmark.iconPath).exists()
+            }?.iconPath
+            if (fromBookmark != null) return fromBookmark
+        }
+        return FaviconFetcher.findCachedIconPath(appContext, url)
     }
 
     private fun saveHistory(items: List<HistoryItem>) {
@@ -344,6 +487,9 @@ class BrowserStorage(context: Context) {
                 put("title", item.title)
                 put("url", item.url)
                 put("visitedAt", item.visitedAt)
+                if (!item.iconPath.isNullOrBlank()) {
+                    put("iconPath", item.iconPath)
+                }
             }
             array.put(obj)
         }

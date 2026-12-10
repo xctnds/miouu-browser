@@ -5,4 +5,5 @@ data class HistoryItem(
     val title: String,
     val url: String,
     val visitedAt: Long,
+    val iconPath: String? = null,
 )

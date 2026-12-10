@@ -129,8 +129,8 @@ private data class ExtractedFavicons(
 class BrowserTabManager(
     private val context: Context,
     private val onMessage: (String) -> Unit,
-    private val onFaviconCaptured: (sourceBookmarkId: String?, pageUrl: String, iconPath: String) -> Unit,
-    private val onHistoryRecorded: (title: String, pageUrl: String) -> Unit,
+    private val onFaviconCaptured: (sourceBookmarkId: String?, pageUrl: String, iconPath: String, isIncognito: Boolean) -> Unit,
+    private val onHistoryRecorded: (title: String, pageUrl: String, iconPath: String?) -> Unit,
     private val onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit,
 ) {
     private val _tabs = mutableStateListOf<BrowserTab>()
@@ -620,7 +620,10 @@ class BrowserTabManager(
                         syncNavigationFlags(tab, view)
                         if (!url.isNullOrBlank()) {
                             if (!tab.isIncognito && UrlUtils.isWebUrl(url)) {
-                                onHistoryRecorded(tab.addressBarTitle, url)
+                                val matchedIcon = tab.faviconPath?.takeIf {
+                                    UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(url)
+                                }
+                                onHistoryRecorded(tab.addressBarTitle, url, matchedIcon)
                             }
                             extractAndFetchFavicon(tab, view, url, tab.navigationEpoch)
                         }
@@ -664,7 +667,10 @@ class BrowserTabManager(
                         tab.title = title
                         val currentUrl = view?.url ?: tab.url
                         if (!tab.isIncognito && !tab.isLoading && UrlUtils.isWebUrl(currentUrl)) {
-                            onHistoryRecorded(title, currentUrl)
+                            val matchedIcon = tab.faviconPath?.takeIf {
+                                UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(currentUrl)
+                            }
+                            onHistoryRecorded(title, currentUrl, matchedIcon)
                         }
                     }
                 }
@@ -745,7 +751,7 @@ class BrowserTabManager(
         }
         if (FaviconFetcher.shouldReplaceIcon(tab.faviconPath, savedPath)) {
             tab.faviconPath = savedPath
-            onFaviconCaptured(bookmarkId, pageUrl, savedPath)
+            onFaviconCaptured(bookmarkId, pageUrl, savedPath, tab.isIncognito)
         } else {
             FaviconFetcher.deleteFileQuietly(savedPath)
         }
