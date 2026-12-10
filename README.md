@@ -1,4 +1,8 @@
-# Browser
+<p align="center">
+  <img src="app/src/main/res/drawable-nodpi/logo_miouu.png" alt="Miouu Browser Logo" width="220" />
+</p>
+
+# Miouu Browser
 
 一款极简、轻量、注重单手操控体验的 Android 浏览器，基于 **Jetpack Compose + Material 3 + Android WebView** 构建，无多余第三方 SDK 依赖，支持 Edge-to-Edge 全面屏显示。
 
@@ -15,6 +19,7 @@
 ## 核心功能
 
 - **极简主页与搜索引擎**
+  - 主页搜索框上方展示 Miouu 品牌 Logo，开启无痕模式时自动隐藏 Logo 并切换为无痕状态提示。
   - 内置 **Google** 与 **Bing** 搜索引擎及官方矢量图标，支持一键切换。
   - 智能识别网址、域名、IP 地址与搜索关键词。
 - **书签管理与高清图标**
@@ -49,6 +54,10 @@
 ### 构建命令
 
 ```bash
+# 克隆仓库
+git clone https://github.com/xctnds/miouu-browser.git
+cd miouu-browser
+
 # 编译 Debug APK
 ./gradlew :app:assembleDebug
 

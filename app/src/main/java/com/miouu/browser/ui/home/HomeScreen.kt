@@ -169,13 +169,27 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Keep the search bar at the same vertical position (118.dp below status bar)
-                    // and center the incognito pill both horizontally and vertically in this space.
+                    // and center either the brand logo or the incognito pill in this space.
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(118.dp),
                         contentAlignment = Alignment.Center,
                     ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isIncognito,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(140)),
+                            modifier = Modifier.align(Alignment.Center),
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.logo_miouu),
+                                contentDescription = "Miouu",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.height(40.dp),
+                            )
+                        }
+
                         androidx.compose.animation.AnimatedVisibility(
                             visible = isIncognito,
                             enter = fadeIn(tween(180)),
