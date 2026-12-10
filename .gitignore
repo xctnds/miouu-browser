@@ -1,0 +1,45 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+
+# Java / Kotlin build artifacts
+*.class
+build/
+/build
+/app/build
+.kotlin/
+
+# Gradle files
+.gradle/
+gradle-app.setting
+!gradle-wrapper.jar
+!gradle-wrapper.properties
+
+# Local configuration & SDK paths (contains machine-specific paths)
+local.properties
+
+# Signing / Keystore files (never commit private keys)
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+
+# Android Studio / IntelliJ IDE files (contains local paths & device info)
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Profiling & crash dumps
+*.hprof
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini

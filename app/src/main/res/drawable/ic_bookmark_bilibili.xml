@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Left antenna -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M7.6,3.8L10.1,6.5"
+        android:strokeWidth="1.9"
+        android:strokeColor="#FB7299"
+        android:strokeLineCap="round" />
+    <!-- Right antenna -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M16.4,3.8L13.9,6.5"
+        android:strokeWidth="1.9"
+        android:strokeColor="#FB7299"
+        android:strokeLineCap="round" />
+    <!-- Rounded TV body -->
+    <path
+        android:fillColor="#FB7299"
+        android:pathData="M6.2,6.4H17.8C19.79,6.4 21.4,8.01 21.4,10.0V16.6C21.4,18.59 19.79,20.2 17.8,20.2H6.2C4.21,20.2 2.6,18.59 2.6,16.6V10.0C2.6,8.01 4.21,6.4 6.2,6.4Z" />
+    <!-- White inner screen -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.8,8.5H17.2C18.3,8.5 19.2,9.4 19.2,10.5V16.1C19.2,17.2 18.3,18.1 17.2,18.1H6.8C5.7,18.1 4.8,17.2 4.8,16.1V10.5C4.8,9.4 5.7,8.5 6.8,8.5Z" />
+    <!-- Left cute eye -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M7.8,13.6L9.9,12.2"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FB7299"
+        android:strokeLineCap="round" />
+    <!-- Right cute eye -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M16.2,13.6L14.1,12.2"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FB7299"
+        android:strokeLineCap="round" />
+</vector>

@@ -1,0 +1,5 @@
+# Project-specific R8 keep rules.
+# Preserve WebView @JavascriptInterface callbacks used for SVG favicon rasterization.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
