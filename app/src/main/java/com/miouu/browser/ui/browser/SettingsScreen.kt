@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -122,13 +124,13 @@ fun SettingsScreen(
     var pendingAction by remember { mutableStateOf<PendingClearAction?>(null) }
     var showSyncConfigDialog by remember { mutableStateOf(false) }
     var showPullConfirmDialog by remember { mutableStateOf(false) }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(BrowserColors.Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .statusBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -160,7 +162,12 @@ fun SettingsScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = 16.dp + navBarBottom,
+                ),
         ) {
             SettingsSectionLabel("底栏与交互")
 
