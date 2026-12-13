@@ -4,6 +4,7 @@
 *.ap_
 *.aab
 *.dex
+app/release/
 
 # Java / Kotlin build artifacts
 *.class
@@ -14,6 +15,7 @@ build/
 
 # Gradle files
 .gradle/
+.gradle-cache/
 gradle-app.setting
 !gradle-wrapper.jar
 !gradle-wrapper.properties
@@ -28,16 +30,22 @@ local.properties
 *.pem
 keystore.properties
 
-# Android Studio / IntelliJ IDE files (contains local paths & device info)
+# Android Studio / IntelliJ / Editor & Agent local files
 *.iml
 .idea/
+.vscode/
+.claude/
+.gemini/
 captures/
 .externalNativeBuild/
 .cxx/
 
-# Profiling & crash dumps
+# Profiling, logs & temporary files
 *.hprof
 *.log
+*.tmp
+*.bak
+*.orig
 
 # OS generated files
 .DS_Store

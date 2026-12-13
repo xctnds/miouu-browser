@@ -144,7 +144,7 @@ fun BrowserMenuSheet(
             MenuNavigationRow(
                 icon = BrowserIcons.Settings,
                 title = "设置",
-                trailingText = "胶囊 · 隐私清理",
+                trailingText = "底栏 · 同步 · 清理",
                 onClick = {
                     onDismiss()
                     onOpenSettings()

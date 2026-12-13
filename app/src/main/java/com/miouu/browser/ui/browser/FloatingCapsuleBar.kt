@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -50,12 +52,13 @@ import com.miouu.browser.ui.theme.BrowserTheme
 @Composable
 fun FloatingCapsuleBar(
     canGoBack: Boolean,
+    canGoForward: Boolean,
     canRefresh: Boolean,
     isLoading: Boolean,
     tabCount: Int,
     transparency: Float,
     onBackClick: () -> Unit,
-    onNewTabClick: () -> Unit,
+    onForwardClick: () -> Unit,
     onMenuClick: () -> Unit,
     onTabsClick: () -> Unit,
     onRefreshClick: () -> Unit,
@@ -122,15 +125,15 @@ fun FloatingCapsuleBar(
                 }
 
                 CapsuleIconButton(
-                    enabled = true,
-                    contentDescription = "添加页面",
-                    onClick = onNewTabClick,
+                    enabled = canGoForward,
+                    contentDescription = "前进",
+                    onClick = onForwardClick,
                 ) {
                     Icon(
-                        imageVector = BrowserIcons.Add,
-                        contentDescription = "添加页面",
-                        tint = BrowserColors.TextPrimary,
-                        modifier = Modifier.size(22.dp),
+                        imageVector = BrowserIcons.ArrowForward,
+                        contentDescription = "前进",
+                        tint = if (canGoForward) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
+                        modifier = Modifier.size(21.dp),
                     )
                 }
 
@@ -202,20 +205,23 @@ internal fun TabCountIcon(count: Int) {
     val label = if (count > 99) "99" else count.coerceAtLeast(1).toString()
     Box(
         modifier = Modifier
-            .size(20.dp)
+            .size(16.dp)
             .border(
-                width = 1.6.dp,
+                width = 1.5.dp,
                 color = BrowserColors.TextPrimary,
-                shape = RoundedCornerShape(5.dp),
+                shape = RoundedCornerShape(4.dp),
             ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = BrowserColors.TextPrimary,
-            fontSize = if (label.length >= 2) 9.sp else 11.sp,
-            fontWeight = FontWeight.Bold,
-            lineHeight = 11.sp,
+            style = TextStyle(
+                fontSize = if (label.length >= 2) 8.sp else 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = if (label.length >= 2) 8.sp else 10.sp,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
         )
     }
 }
@@ -226,12 +232,13 @@ private fun FloatingCapsuleBarPreview() {
     BrowserTheme {
         FloatingCapsuleBar(
             canGoBack = true,
+            canGoForward = true,
             canRefresh = true,
             isLoading = false,
             tabCount = 3,
             transparency = 0.25f,
             onBackClick = {},
-            onNewTabClick = {},
+            onForwardClick = {},
             onMenuClick = {},
             onTabsClick = {},
             onRefreshClick = {},

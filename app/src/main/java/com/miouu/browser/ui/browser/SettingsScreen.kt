@@ -24,12 +24,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -48,12 +55,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miouu.browser.data.BrowserStorage
+import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
+import com.miouu.browser.util.UrlUtils
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class PendingClearAction(
@@ -84,9 +101,17 @@ fun SettingsScreen(
     autoHideCapsuleOnScroll: Boolean,
     capsuleTransparency: Float,
     historyCount: Int,
+    bookmarkCount: Int,
+    syncConfig: BookmarkSyncConfig,
+    isSyncingBookmarks: Boolean,
     onBottomBarStyleChange: (BottomBarStyle) -> Unit,
     onToggleAutoHideCapsule: (Boolean) -> Unit,
     onCapsuleTransparencyChange: (Float) -> Unit,
+    onSaveSyncConfig: (endpointUrl: String, token: String) -> Unit,
+    onClearSyncConfig: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onPushBookmarks: () -> Unit,
+    onPullBookmarks: () -> Unit,
     onClearHistory: () -> Unit,
     onClearLoginCredentials: () -> Unit,
     onClearCacheOnly: () -> Unit,
@@ -95,6 +120,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     var pendingAction by remember { mutableStateOf<PendingClearAction?>(null) }
+    var showSyncConfigDialog by remember { mutableStateOf(false) }
+    var showPullConfirmDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -308,7 +335,7 @@ fun SettingsScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "${percent}%",
+                                        text = "$percent%",
                                         color = BrowserColors.TextPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -328,6 +355,169 @@ fun SettingsScreen(
                                         .fillMaxWidth()
                                         .padding(start = 28.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            SettingsSectionLabel("云同步")
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = BrowserColors.SurfaceMuted,
+                border = BorderStroke(1.dp, BrowserColors.Border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    val syncHost = remember(syncConfig.endpointUrl) {
+                        UrlUtils.extractDisplayHost(syncConfig.endpointUrl)
+                            .ifBlank { syncConfig.endpointUrl }
+                    }
+                    val syncStatusText = remember(syncConfig) {
+                        if (!syncConfig.isConfigured) {
+                            "未配置，点击填写 Cloudflare 同步地址与密钥"
+                        } else if (syncConfig.lastSyncedAt > 0L) {
+                            "$syncHost · 上次同步 ${formatSyncTime(syncConfig.lastSyncedAt)}"
+                        } else {
+                            "$syncHost · 尚未同步（本地 $bookmarkCount 条书签）"
+                        }
+                    }
+
+                    SettingsActionRow(
+                        icon = BrowserIcons.CloudSync,
+                        title = "Cloudflare 书签同步",
+                        subtitle = syncStatusText,
+                        onClick = { showSyncConfigDialog = true },
+                    )
+
+                    AnimatedVisibility(
+                        visible = syncConfig.isConfigured,
+                        enter = expandVertically(
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        ) + fadeOut(tween(140, easing = FastOutSlowInEasing)),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleAutoSync(!syncConfig.autoSync) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = BrowserIcons.Refresh,
+                                    contentDescription = null,
+                                    tint = BrowserColors.TextPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "自动同步书签",
+                                        color = BrowserColors.TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "启动时自动检查云端，修改书签后自动上传",
+                                        color = BrowserColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = syncConfig.autoSync,
+                                    onCheckedChange = onToggleAutoSync,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = BrowserColors.Background,
+                                        checkedTrackColor = BrowserColors.TextPrimary,
+                                        uncheckedThumbColor = BrowserColors.Background,
+                                        uncheckedTrackColor = BrowserColors.Border,
+                                        uncheckedBorderColor = BrowserColors.Border,
+                                    ),
+                                )
+                            }
+
+                            HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isSyncingBookmarks, onClick = onPushBookmarks),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSyncingBookmarks) {
+                                        BrowserColors.TextPrimary.copy(alpha = 0.65f)
+                                    } else {
+                                        BrowserColors.TextPrimary
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        if (isSyncingBookmarks) {
+                                            CircularProgressIndicator(
+                                                color = BrowserColors.Background,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            text = if (isSyncingBookmarks) "同步中..." else "上传到云端",
+                                            color = BrowserColors.Background,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isSyncingBookmarks) {
+                                            showPullConfirmDialog = true
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = BrowserColors.Background,
+                                    border = BorderStroke(1.dp, BrowserColors.Border),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "从云端拉取",
+                                            color = if (isSyncingBookmarks) {
+                                                BrowserColors.TextDisabled
+                                            } else {
+                                                BrowserColors.TextPrimary
+                                            },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -422,6 +612,243 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+
+    if (showSyncConfigDialog) {
+        BookmarkSyncConfigDialog(
+            initialConfig = syncConfig,
+            onDismiss = { showSyncConfigDialog = false },
+            onClear = {
+                showSyncConfigDialog = false
+                onClearSyncConfig()
+            },
+            onSave = { endpoint, token ->
+                showSyncConfigDialog = false
+                onSaveSyncConfig(endpoint, token)
+            },
+        )
+    }
+
+    if (showPullConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showPullConfirmDialog = false },
+            containerColor = BrowserColors.Background,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "从云端拉取书签",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BrowserColors.TextPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = "将使用 Cloudflare 云端书签覆盖当前本地的 $bookmarkCount 条书签，确定继续吗？",
+                    fontSize = 14.sp,
+                    color = BrowserColors.TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPullConfirmDialog = false
+                        onPullBookmarks()
+                    }
+                ) {
+                    Text(
+                        text = "确认拉取",
+                        color = BrowserColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPullConfirmDialog = false }) {
+                    Text(text = "取消", color = BrowserColors.TextSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BookmarkSyncConfigDialog(
+    initialConfig: BookmarkSyncConfig,
+    onDismiss: () -> Unit,
+    onClear: () -> Unit,
+    onSave: (endpointUrl: String, token: String) -> Unit,
+) {
+    var endpoint by remember(initialConfig.endpointUrl) { mutableStateOf(initialConfig.endpointUrl) }
+    var token by remember(initialConfig.token) { mutableStateOf(initialConfig.token) }
+    var showToken by remember { mutableStateOf(false) }
+    var endpointError by remember { mutableStateOf(false) }
+    var tokenError by remember { mutableStateOf(false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = BrowserColors.TextPrimary,
+        unfocusedBorderColor = BrowserColors.Border,
+        focusedContainerColor = BrowserColors.SurfaceMuted,
+        unfocusedContainerColor = BrowserColors.SurfaceMuted,
+        cursorColor = BrowserColors.TextPrimary,
+        focusedTextColor = BrowserColors.TextPrimary,
+        unfocusedTextColor = BrowserColors.TextPrimary,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BrowserColors.Background,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "Cloudflare 书签同步",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BrowserColors.TextPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = {
+                        endpoint = it
+                        if (endpointError) endpointError = false
+                    },
+                    label = { Text("同步地址", fontSize = 13.sp) },
+                    placeholder = {
+                        Text(
+                            "https://sync.example.com/bookmarks",
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    supportingText = {
+                        Text(
+                            text = if (endpointError) "请输入同步接口地址" else "只填域名时会自动补全 https:// 与 /bookmarks",
+                            fontSize = 11.sp,
+                            color = if (endpointError) BrowserColors.Danger else BrowserColors.TextSecondary,
+                        )
+                    },
+                    isError = endpointError,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = {
+                        token = it
+                        if (tokenError) tokenError = false
+                    },
+                    label = { Text("同步密钥 (SYNC_TOKEN)", fontSize = 13.sp) },
+                    placeholder = {
+                        Text(
+                            "仅填密钥本身，无需 Bearer",
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    trailingIcon = {
+                        Text(
+                            text = if (showToken) "隐藏" else "显示",
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showToken = !showToken }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    },
+                    supportingText = if (tokenError) {
+                        {
+                            Text(
+                                text = "请输入同步密钥",
+                                fontSize = 11.sp,
+                                color = BrowserColors.Danger,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    isError = tokenError,
+                    singleLine = true,
+                    visualTransformation = if (showToken) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmedUrl = endpoint.trim()
+                    val trimmedToken = token.trim()
+                    endpointError = trimmedUrl.isEmpty()
+                    tokenError = trimmedToken.isEmpty()
+                    if (!endpointError && !tokenError) {
+                        onSave(trimmedUrl, trimmedToken)
+                    }
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrowserColors.TextPrimary,
+                    contentColor = BrowserColors.Background,
+                ),
+            ) {
+                Text("保存", fontSize = 14.sp)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initialConfig.isConfigured) {
+                    TextButton(onClick = onClear) {
+                        Text(
+                            text = "清除",
+                            color = BrowserColors.Danger,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("取消", color = BrowserColors.TextSecondary, fontSize = 14.sp)
+                }
+            }
+        },
+    )
+}
+
+private fun formatSyncTime(timestamp: Long): String {
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { timeInMillis = timestamp }
+    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
+    val dayDiff = now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameYear && dayDiff == 0 ->
+            SimpleDateFormat("今天 HH:mm", Locale.getDefault()).format(Date(timestamp))
+        sameYear && dayDiff == 1 ->
+            SimpleDateFormat("昨天 HH:mm", Locale.getDefault()).format(Date(timestamp))
+        sameYear ->
+            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+        else ->
+            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(timestamp))
     }
 }
 

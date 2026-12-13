@@ -11,6 +11,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Base64
 import android.webkit.CookieManager
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -42,8 +44,7 @@ object FaviconFetcher {
         val existingQuality = parseIconQuality(existingPath)
         val newQuality = parseIconQuality(newPath)
         // Always upgrade legacy v1 icons (quality == 0); never downgrade a sharper v2 icon
-        if (existingQuality == 0) return true
-        return newQuality >= existingQuality
+        return existingQuality == 0 || newQuality >= existingQuality
     }
 
     fun deleteFileQuietly(path: String?) {
@@ -296,7 +297,7 @@ object FaviconFetcher {
         val top = (OUTPUT_CANVAS_PX - drawH) / 2f
         val dstRect = RectF(left, top, left + drawW, top + drawH)
 
-        val output = Bitmap.createBitmap(OUTPUT_CANVAS_PX, OUTPUT_CANVAS_PX, Bitmap.Config.ARGB_8888)
+        val output = createBitmap(OUTPUT_CANVAS_PX, OUTPUT_CANVAS_PX)
         val canvas = Canvas(output)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -305,10 +306,9 @@ object FaviconFetcher {
             val clipPath = Path().apply {
                 addRoundRect(dstRect, cornerRadius, cornerRadius, Path.Direction.CW)
             }
-            canvas.save()
-            canvas.clipPath(clipPath)
-            canvas.drawBitmap(argb, srcRect, dstRect, paint)
-            canvas.restore()
+            canvas.withClip(clipPath) {
+                drawBitmap(argb, srcRect, dstRect, paint)
+            }
         } else {
             canvas.drawBitmap(argb, srcRect, dstRect, paint)
         }
@@ -334,16 +334,14 @@ object FaviconFetcher {
     private fun downloadBitmap(iconUrl: String, pageUrl: String, userAgent: String?): Bitmap? {
         var connection: HttpURLConnection? = null
         return runCatching {
-            connection = (URL(iconUrl).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(iconUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 if (!userAgent.isNullOrBlank()) {
                     setRequestProperty("User-Agent", userAgent)
                 }
-                if (pageUrl.startsWith("http://", ignoreCase = true) ||
-                    pageUrl.startsWith("https://", ignoreCase = true)
-                ) {
+                if (UrlUtils.isHttpOrHttpsUrl(pageUrl)) {
                     setRequestProperty("Referer", pageUrl)
                 }
                 val cookies = runCatching { CookieManager.getInstance().getCookie(iconUrl) }.getOrNull()
@@ -351,7 +349,7 @@ object FaviconFetcher {
                     setRequestProperty("Cookie", cookies)
                 }
             }
-            val conn = connection ?: return null
+            connection = conn
             if (conn.responseCode !in 200..299) return null
             val contentType = conn.contentType.orEmpty().lowercase()
             if (contentType.contains("svg") || contentType.contains("html") || contentType.contains("xml")) {

@@ -107,4 +107,66 @@ object UrlUtils {
             lower.startsWith("data:") ||
             lower.startsWith("blob:")
     }
+
+    fun isHttpOrHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+    }
+
+    fun stripFragment(url: String): String {
+        val hashIndex = url.indexOf('#')
+        return if (hashIndex >= 0) url.substring(0, hashIndex) else url
+    }
+
+    fun isSameDocumentIgnoringFragment(urlA: String, urlB: String): Boolean {
+        val a = urlA.trim()
+        val b = urlB.trim()
+        return a.isNotEmpty() && b.isNotEmpty() && stripFragment(a) == stripFragment(b)
+    }
+
+    fun isSameOrigin(urlA: String, urlB: String): Boolean {
+        val originA = extractOriginKey(urlA) ?: return false
+        val originB = extractOriginKey(urlB) ?: return false
+        return originA == originB
+    }
+
+    private fun extractOriginKey(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (!isHttpOrHttpsUrl(trimmed)) return null
+        val schemeEnd = trimmed.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val scheme = trimmed.substring(0, schemeEnd).lowercase()
+        val afterScheme = trimmed.substring(schemeEnd + 3)
+        val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let {
+            if (it >= 0) it else afterScheme.length
+        }
+        val rawAuthority = afterScheme.substring(0, authorityEnd)
+        val authority = rawAuthority.substringAfterLast('@').trim()
+        if (authority.isEmpty()) return null
+
+        val defaultPort = if (scheme == "https") 443 else 80
+        val (host, port) = if (authority.startsWith("[")) {
+            val closeBracket = authority.indexOf(']')
+            if (closeBracket < 0) return null
+            val ipv6Host = authority.substring(0, closeBracket + 1).lowercase()
+            val remainder = authority.substring(closeBracket + 1)
+            val parsedPort = if (remainder.startsWith(":")) {
+                remainder.substring(1).toIntOrNull() ?: return null
+            } else {
+                defaultPort
+            }
+            ipv6Host to parsedPort
+        } else {
+            val colonIndex = authority.lastIndexOf(':')
+            if (colonIndex > 0) {
+                val parsedPort = authority.substring(colonIndex + 1).toIntOrNull() ?: return null
+                authority.substring(0, colonIndex).lowercase() to parsedPort
+            } else {
+                authority.lowercase() to defaultPort
+            }
+        }
+        if (host.isEmpty()) return null
+        return "$scheme://$host:$port"
+    }
 }

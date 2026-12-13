@@ -2,6 +2,7 @@ package com.miouu.browser.data
 
 import android.content.Context
 import com.miouu.browser.model.Bookmark
+import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.model.HistoryItem
 import com.miouu.browser.model.SearchEngine
@@ -59,11 +60,68 @@ class BrowserStorage(context: Context) {
         prefs.edit().putString(KEY_BOTTOM_BAR_STYLE, style.id).apply()
     }
 
+    fun getBookmarkSyncConfig(): BookmarkSyncConfig {
+        return BookmarkSyncConfig(
+            endpointUrl = prefs.getString(KEY_SYNC_ENDPOINT_URL, "").orEmpty(),
+            token = prefs.getString(KEY_SYNC_TOKEN, "").orEmpty(),
+            autoSync = prefs.getBoolean(KEY_SYNC_AUTO_ENABLED, true),
+            lastSyncedAt = prefs.getLong(KEY_SYNC_LAST_SYNCED_AT, 0L),
+        )
+    }
+
+    fun saveBookmarkSyncConfig(config: BookmarkSyncConfig): BookmarkSyncConfig {
+        val normalized = config.copy(
+            endpointUrl = BookmarkSyncClient.normalizeEndpointUrl(config.endpointUrl),
+            token = config.token.trim(),
+        )
+        prefs.edit()
+            .putString(KEY_SYNC_ENDPOINT_URL, normalized.endpointUrl)
+            .putString(KEY_SYNC_TOKEN, normalized.token)
+            .putBoolean(KEY_SYNC_AUTO_ENABLED, normalized.autoSync)
+            .putLong(KEY_SYNC_LAST_SYNCED_AT, normalized.lastSyncedAt)
+            .apply()
+        return normalized
+    }
+
+    fun updateLastSyncedAt(timestamp: Long): BookmarkSyncConfig {
+        prefs.edit().putLong(KEY_SYNC_LAST_SYNCED_AT, timestamp).apply()
+        return getBookmarkSyncConfig()
+    }
+
+    fun getBookmarksUpdatedAt(): Long {
+        return prefs.getLong(KEY_BOOKMARKS_UPDATED_AT, 0L)
+    }
+
+    fun setBookmarksUpdatedAt(timestamp: Long) {
+        prefs.edit().putLong(KEY_BOOKMARKS_UPDATED_AT, timestamp.coerceAtLeast(0L)).apply()
+    }
+
+    fun replaceBookmarksFromCloud(
+        remoteBookmarks: List<Bookmark>,
+        remoteUpdatedAt: Long,
+    ): List<Bookmark> {
+        val existingIconMap = buildBookmarkIconMap()
+        val cachedIconIndex = FaviconFetcher.buildCachedIconIndex(appContext)
+        val previousPaths = getBookmarks().mapNotNull { it.iconPath }
+
+        val hydrated = remoteBookmarks.map { item ->
+            val host = UrlUtils.extractNormalizedHost(item.url)
+            val resolvedIcon = existingIconMap[host]
+                ?: FaviconFetcher.lookupCachedIcon(cachedIconIndex, item.url)
+            item.copy(iconPath = resolvedIcon)
+        }
+
+        saveBookmarks(hydrated, markUserUpdated = false)
+        setBookmarksUpdatedAt(remoteUpdatedAt)
+        cleanupOrphanedIcons(previousPaths, bookmarks = hydrated)
+        return hydrated
+    }
+
     fun getBookmarks(): List<Bookmark> {
         val rawJson = prefs.getString(KEY_BOOKMARKS, null)
         if (rawJson == null) {
             val defaults = defaultBookmarks()
-            saveBookmarks(defaults)
+            saveBookmarks(defaults, markUserUpdated = false)
             return defaults
         }
         if (rawJson.isBlank()) {
@@ -93,7 +151,7 @@ class BrowserStorage(context: Context) {
                 }
             }
         }.getOrElse {
-            defaultBookmarks().also { saveBookmarks(it) }
+            defaultBookmarks().also { saveBookmarks(it, markUserUpdated = false) }
         }
     }
 
@@ -197,7 +255,7 @@ class BrowserStorage(context: Context) {
         }
 
         if (!changed) return null
-        saveBookmarks(updated)
+        saveBookmarks(updated, markUserUpdated = false)
         cleanupOrphanedIcons(replacedPaths, bookmarks = updated)
         return updated
     }
@@ -248,7 +306,10 @@ class BrowserStorage(context: Context) {
         }
     }
 
-    private fun saveBookmarks(bookmarks: List<Bookmark>) {
+    private fun saveBookmarks(
+        bookmarks: List<Bookmark>,
+        markUserUpdated: Boolean = true,
+    ) {
         val array = JSONArray()
         bookmarks.forEach { bookmark ->
             val obj = JSONObject().apply {
@@ -261,7 +322,12 @@ class BrowserStorage(context: Context) {
             }
             array.put(obj)
         }
-        prefs.edit().putString(KEY_BOOKMARKS, array.toString()).apply()
+        prefs.edit().apply {
+            putString(KEY_BOOKMARKS, array.toString())
+            if (markUserUpdated) {
+                putLong(KEY_BOOKMARKS_UPDATED_AT, System.currentTimeMillis())
+            }
+        }.apply()
     }
 
     private fun defaultBookmarks(): List<Bookmark> = listOf(
@@ -513,6 +579,11 @@ class BrowserStorage(context: Context) {
         private const val KEY_CAPSULE_TRANSPARENCY = "capsule_transparency"
         private const val KEY_AUTO_HIDE_CAPSULE_ON_SCROLL = "auto_hide_capsule_on_scroll"
         private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
+        private const val KEY_BOOKMARKS_UPDATED_AT = "bookmarks_updated_at"
+        private const val KEY_SYNC_ENDPOINT_URL = "bookmark_sync_endpoint_url"
+        private const val KEY_SYNC_TOKEN = "bookmark_sync_token"
+        private const val KEY_SYNC_AUTO_ENABLED = "bookmark_sync_auto_enabled"
+        private const val KEY_SYNC_LAST_SYNCED_AT = "bookmark_sync_last_synced_at"
 
         private const val MAX_HISTORY_ITEMS = 500
 

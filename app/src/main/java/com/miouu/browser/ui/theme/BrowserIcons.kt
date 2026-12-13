@@ -438,4 +438,16 @@ object BrowserIcons {
             horizontalLineTo(20f)
         }
     }
+
+    val CloudSync: ImageVector by lazy {
+        strokeIcon("CloudSync", strokeWidth = 1.8f) {
+            // Minimalist cloud silhouette
+            moveTo(7.2f, 18.2f)
+            horizontalLineTo(17.2f)
+            arcTo(3.6f, 3.6f, 0f, false, false, 17.8f, 11.1f)
+            arcTo(5.2f, 5.2f, 0f, false, false, 7.8f, 9.6f)
+            arcTo(4.1f, 4.1f, 0f, false, false, 7.2f, 18.2f)
+            close()
+        }
+    }
 }

@@ -1,22 +1,17 @@
 package com.miouu.browser.web
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
+import android.content.ComponentCallbacks2
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.Uri
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.view.MotionEvent
-import android.view.ViewConfiguration
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.URLUtil
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -25,105 +20,24 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
+import android.widget.FrameLayout
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.graphics.createBitmap
+import androidx.webkit.Navigation
+import androidx.webkit.NavigationListener
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.miouu.browser.model.Bookmark
 import com.miouu.browser.util.FaviconFetcher
 import com.miouu.browser.util.UrlUtils
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
-
-private class ObservableWebView(context: Context) : WebView(context) {
-    var onVerticalScrollChanged: ((scrollY: Int, deltaY: Int) -> Unit)? = null
-    var onVerticalTouchGesture: ((deltaY: Float) -> Unit)? = null
-
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val gestureThresholdPx =
-        (20f * context.resources.displayMetrics.density).coerceAtLeast(touchSlop * 2f)
-    private var activePointerId = MotionEvent.INVALID_POINTER_ID
-    private var lastTouchX = 0f
-    private var lastTouchY = 0f
-    private var cumulativeDragX = 0f
-    private var cumulativeDragY = 0f
-    private var ignoreGesture = false
-
-    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-        super.onScrollChanged(l, t, oldl, oldt)
-        val deltaY = t - oldt
-        if (deltaY != 0) {
-            onVerticalScrollChanged?.invoke(t, deltaY)
-        }
-    }
-
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                activePointerId = ev.getPointerId(0)
-                lastTouchX = ev.x
-                lastTouchY = ev.y
-                cumulativeDragX = 0f
-                cumulativeDragY = 0f
-                ignoreGesture = false
-            }
-
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                ignoreGesture = true
-                cumulativeDragX = 0f
-                cumulativeDragY = 0f
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                if (!ignoreGesture && ev.pointerCount == 1) {
-                    val pointerIndex = ev.findPointerIndex(activePointerId)
-                    if (pointerIndex >= 0) {
-                        val x = ev.getX(pointerIndex)
-                        val y = ev.getY(pointerIndex)
-                        val dx = x - lastTouchX
-                        // Positive dy = finger swipes up (上滑页面)
-                        val dy = lastTouchY - y
-                        lastTouchX = x
-                        lastTouchY = y
-
-                        if ((dy > 0f && cumulativeDragY < 0f) || (dy < 0f && cumulativeDragY > 0f)) {
-                            cumulativeDragX = 0f
-                            cumulativeDragY = 0f
-                        }
-                        cumulativeDragX += dx
-                        cumulativeDragY += dy
-
-                        val absY = abs(cumulativeDragY)
-                        val absX = abs(cumulativeDragX)
-                        if (absY >= gestureThresholdPx && absY > absX * 1.15f) {
-                            onVerticalTouchGesture?.invoke(cumulativeDragY)
-                            cumulativeDragX = 0f
-                            cumulativeDragY = 0f
-                        }
-                    }
-                }
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                cumulativeDragX = 0f
-                cumulativeDragY = 0f
-                ignoreGesture = false
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-}
-
-private data class ExtractedFavicons(
-    val rasterUrls: List<String>,
-    val svgUrls: List<String>,
-)
 
 @Stable
 class BrowserTabManager(
@@ -148,9 +62,22 @@ class BrowserTabManager(
     val activeTab: BrowserTab
         get() = _tabs.firstOrNull { it.id == activeTabId } ?: _tabs.first()
 
+    val currentModeTabCount: Int
+        get() {
+            val isIncognito = activeTab.isIncognito
+            return _tabs.count { it.isIncognito == isIncognito }.coerceAtLeast(1)
+        }
+
     private var defaultMobileUserAgent: String? = null
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val hostFaviconCache = ConcurrentHashMap<String, String>()
+    private val faviconExtractor = WebViewFaviconExtractor(
+        context = context,
+        ioExecutor = ioExecutor,
+        mainHandler = mainHandler,
+        onIconSaved = ::commitCapturedFavicon,
+    )
     private val scrollToggleThresholdPx = (18f * context.resources.displayMetrics.density).toInt().coerceAtLeast(24)
     private var scrollDeltaAccumulator = 0
 
@@ -158,6 +85,20 @@ class BrowserTabManager(
         val initialTab = BrowserTab(initialHomePage = true, initialIncognito = false)
         _tabs.add(initialTab)
         activeTabId = initialTab.id
+    }
+
+    private fun lookupCachedFaviconForUrl(url: String): String? {
+        val host = UrlUtils.extractNormalizedHost(url)
+        if (host.isBlank()) return null
+        hostFaviconCache[host]?.let { cached ->
+            if (File(cached).exists()) return cached
+            hostFaviconCache.remove(host)
+        }
+        val diskPath = FaviconFetcher.findCachedIconPath(context, url)
+        if (diskPath != null) {
+            hostFaviconCache[host] = diskPath
+        }
+        return diskPath
     }
 
     fun resetCapsuleScrollVisibility() {
@@ -237,13 +178,26 @@ class BrowserTabManager(
     }
 
     fun switchToTab(tabId: String) {
-        if (activeTabId == tabId) return
+        if (activeTabId == tabId) {
+            val current = _tabs.firstOrNull { it.id == tabId }
+            if (current != null) {
+                globalIncognito = current.isIncognito
+            }
+            return
+        }
         val target = _tabs.firstOrNull { it.id == tabId } ?: return
         captureActiveTabThumbnail()
         resetCapsuleScrollVisibility()
-        _tabs.firstOrNull { it.id == activeTabId }?.webView?.onPause()
+        _tabs.firstOrNull { it.id == activeTabId }?.let { pauseTabWebViews(it) }
         activeTabId = target.id
-        target.webView?.onResume()
+        globalIncognito = target.isIncognito
+        if (!target.isHomePage) {
+            target.activeEntry?.let { entry ->
+                entry.webView?.let { syncCookiePolicy(target, it) }
+                resumeEntryWebView(entry)
+            }
+            target.activePageVersion++
+        }
     }
 
     fun closeTab(tabId: String) {
@@ -252,29 +206,66 @@ class BrowserTabManager(
 
         val removed = _tabs.removeAt(index)
         flushCookiesIfNeeded(removed)
-        destroyTabWebView(removed)
+        destroyTabPages(removed)
         resetCapsuleScrollVisibility()
 
         if (_tabs.isEmpty()) {
-            val freshTab = BrowserTab(initialHomePage = true, initialIncognito = globalIncognito)
+            val freshTab = BrowserTab(initialHomePage = true, initialIncognito = false)
             _tabs.add(freshTab)
             activeTabId = freshTab.id
+            globalIncognito = false
         } else if (activeTabId == tabId) {
-            val nextIndex = (index - 1).coerceAtLeast(0).coerceAtMost(_tabs.lastIndex)
-            val nextTab = _tabs[nextIndex]
+            val sameModeTabs = _tabs.filter { it.isIncognito == removed.isIncognito }
+            val nextTab = if (sameModeTabs.isNotEmpty()) {
+                sameModeTabs.last()
+            } else {
+                val nextIndex = (index - 1).coerceAtLeast(0).coerceAtMost(_tabs.lastIndex)
+                _tabs[nextIndex]
+            }
             activeTabId = nextTab.id
-            nextTab.webView?.onResume()
+            globalIncognito = nextTab.isIncognito
+            if (!nextTab.isHomePage) {
+                nextTab.activeEntry?.let { entry ->
+                    entry.webView?.let { syncCookiePolicy(nextTab, it) }
+                    resumeEntryWebView(entry)
+                }
+                nextTab.activePageVersion++
+            }
         }
     }
 
-    fun closeAllTabs() {
-        flushCookiesIfNeeded()
-        _tabs.forEach { destroyTabWebView(it) }
-        _tabs.clear()
+    fun closeAllTabs(incognito: Boolean? = null) {
+        val targets = if (incognito == null) {
+            _tabs.toList()
+        } else {
+            _tabs.filter { it.isIncognito == incognito }
+        }
+        if (targets.isEmpty()) return
+
+        targets.forEach { tab ->
+            flushCookiesIfNeeded(tab)
+            destroyTabPages(tab)
+            _tabs.remove(tab)
+        }
         resetCapsuleScrollVisibility()
-        val freshTab = BrowserTab(initialHomePage = true, initialIncognito = globalIncognito)
-        _tabs.add(freshTab)
-        activeTabId = freshTab.id
+
+        if (_tabs.isEmpty()) {
+            val freshTab = BrowserTab(initialHomePage = true, initialIncognito = false)
+            _tabs.add(freshTab)
+            activeTabId = freshTab.id
+            globalIncognito = false
+        } else if (_tabs.none { it.id == activeTabId }) {
+            val nextTab = _tabs.last()
+            activeTabId = nextTab.id
+            globalIncognito = nextTab.isIncognito
+            if (!nextTab.isHomePage) {
+                nextTab.activeEntry?.let { entry ->
+                    entry.webView?.let { syncCookiePolicy(nextTab, it) }
+                    resumeEntryWebView(entry)
+                }
+                nextTab.activePageVersion++
+            }
+        }
     }
 
     fun openBookmark(tab: BrowserTab = activeTab, bookmark: Bookmark) {
@@ -307,75 +298,313 @@ class BrowserTabManager(
         resetCapsuleScrollVisibility()
 
         val wasHomePage = tab.isHomePage
+        if (wasHomePage) {
+            tab.navigationEpoch++
+            flushCookiesIfNeeded(tab)
+            destroyTabPages(tab)
+
+            if (clearSourceBookmark) {
+                tab.sourceBookmarkId = null
+            }
+            tab.title = initialTitle?.takeIf { it.isNotBlank() } ?: UrlUtils.extractDisplayHost(url)
+            tab.faviconPath = if (clearSourceBookmark) {
+                lookupCachedFaviconForUrl(url)
+            } else {
+                tab.faviconPath ?: lookupCachedFaviconForUrl(url)
+            }
+            tab.thumbnail = null
+
+            val entry = ensureActiveEntry(tab).apply {
+                this.url = url
+                this.title = tab.title
+                this.faviconPath = tab.faviconPath
+                this.progress = 10
+                this.isLoading = true
+                this.hasCommittedContent = false
+                this.internalBackSteps = 0
+                this.isInternalHistoryNavigating = false
+            }
+            val webView = getOrCreateWebView(tab)
+            tab.isHomePage = false
+            tab.url = url
+            tab.isLoading = true
+            tab.progress = 10
+            tab.activePageVersion++
+            syncCookiePolicy(tab, webView)
+            resumeEntryWebView(entry)
+            syncNavigationFlags(tab)
+            webView.loadUrl(url)
+            return
+        }
+
+        val currentActiveEntry = tab.activeEntry
+        if (currentActiveEntry != null &&
+            currentActiveEntry.hasCommittedContent &&
+            UrlUtils.isHttpOrHttpsUrl(url) &&
+            !UrlUtils.isSameDocumentIgnoringFragment(currentActiveEntry.url, url)
+        ) {
+            pushStackedPage(
+                tab = tab,
+                urlString = url,
+                referer = null,
+                clearSourceBookmark = clearSourceBookmark,
+                initialTitle = initialTitle,
+            )
+            return
+        }
+
         val previousHost = UrlUtils.extractNormalizedHost(tab.url)
         val nextHost = UrlUtils.extractNormalizedHost(url)
 
         tab.navigationEpoch++
-
-        // Guarantee a completely clean WebView when entering a site from Home
-        if (wasHomePage && tab.webView != null) {
-            flushCookiesIfNeeded(tab)
-            destroyTabWebView(tab)
-        }
-
         if (clearSourceBookmark) {
             tab.sourceBookmarkId = null
         }
-        if (wasHomePage || previousHost != nextHost) {
+        if (previousHost != nextHost) {
             tab.title = initialTitle?.takeIf { it.isNotBlank() } ?: UrlUtils.extractDisplayHost(url)
-            tab.faviconPath = if (clearSourceBookmark) null else tab.faviconPath
+            tab.faviconPath = if (clearSourceBookmark) {
+                lookupCachedFaviconForUrl(url)
+            } else {
+                tab.faviconPath ?: lookupCachedFaviconForUrl(url)
+            }
             tab.thumbnail = null
         }
+
+        clearSuspendedWebState(tab)
+        val entry = ensureActiveEntry(tab)
+        truncateForwardEntries(tab)
+        entry.url = url
+        entry.title = tab.title
+        entry.faviconPath = tab.faviconPath
+        entry.progress = 10
+        entry.isLoading = true
+        entry.hasCommittedContent = false
+        entry.internalBackSteps = 0
+        entry.isInternalHistoryNavigating = false
 
         val webView = getOrCreateWebView(tab)
         tab.isHomePage = false
         tab.url = url
         tab.isLoading = true
         tab.progress = 10
-        applyTabSettings(tab, webView)
+        tab.activePageVersion++
+        syncCookiePolicy(tab, webView)
+        resumeEntryWebView(entry)
+        syncNavigationFlags(tab)
         webView.loadUrl(url)
     }
 
-    fun navigateHome(tab: BrowserTab = activeTab) {
+    fun navigateHome(
+        tab: BrowserTab = activeTab,
+        preserveWebViewForForward: Boolean = true,
+    ) {
         resetCapsuleScrollVisibility()
         tab.navigationEpoch++
-        // Flush login cookies before destroying the WebView so sessions survive exiting the app.
         flushCookiesIfNeeded(tab)
-        // Destroy the previous WebView so returning to Home and opening a new site
-        // never flashes the old webpage or leaks its stale favicon/JS callbacks.
-        destroyTabWebView(tab)
-        tab.isHomePage = true
-        tab.url = ""
-        tab.title = ""
-        tab.progress = 0
-        tab.isLoading = false
-        tab.canGoBack = false
-        tab.faviconPath = null
-        tab.sourceBookmarkId = null
-        tab.thumbnail = null
+
+        val currentEntry = tab.activeEntry
+        if (preserveWebViewForForward && tab.pageStack.isNotEmpty() && !tab.isHomePage) {
+            captureThumbnail(tab)
+            currentEntry?.webView?.stopLoading()
+            pauseTabWebViews(tab)
+            tab.suspendedUrl = tab.url
+            tab.suspendedTitle = tab.title
+            tab.suspendedFaviconPath = tab.faviconPath
+            tab.suspendedThumbnail = tab.thumbnail
+            tab.isHomePage = true
+            tab.url = ""
+            tab.title = ""
+            tab.progress = 0
+            tab.isLoading = false
+            tab.faviconPath = null
+            tab.sourceBookmarkId = null
+            tab.thumbnail = null
+            tab.activePageVersion++
+            syncNavigationFlags(tab)
+        } else {
+            destroyTabPages(tab)
+            tab.isHomePage = true
+            tab.url = ""
+            tab.title = ""
+            tab.progress = 0
+            tab.isLoading = false
+            tab.faviconPath = null
+            tab.sourceBookmarkId = null
+            tab.thumbnail = null
+            syncNavigationFlags(tab)
+        }
     }
 
     fun goBack(tab: BrowserTab = activeTab): Boolean {
-        val webView = tab.webView
-        return if (!tab.isHomePage && webView != null && webView.canGoBack()) {
+        if (tab.isHomePage) return false
+        val entry = tab.activeEntry
+        val webView = entry?.webView
+        if (webView != null && webView.canGoBack()) {
+            resetCapsuleScrollVisibility()
+            val epoch = ++tab.navigationEpoch
+            tab.sourceBookmarkId = null
+            entry.internalBackSteps++
+            entry.isInternalHistoryNavigating = true
+            webView.goBack()
+            syncAfterHistoryNavigation(tab, entry, webView, epoch)
+            return true
+        }
+        if (tab.currentPageIndex > 0) {
+            switchToPageEntry(tab, tab.currentPageIndex - 1, isNavigatingBack = true)
+            return true
+        }
+        navigateHome(tab, preserveWebViewForForward = true)
+        return true
+    }
+
+    fun goForward(tab: BrowserTab = activeTab): Boolean {
+        if (tab.isHomePage) {
+            if (tab.pageStack.isEmpty()) return false
+            tab.currentPageIndex = tab.currentPageIndex.coerceIn(0, tab.pageStack.lastIndex)
+            val entry = tab.activeEntry ?: return false
             resetCapsuleScrollVisibility()
             tab.navigationEpoch++
+            tab.isHomePage = false
+            if (entry.webView != null && isEntryCacheExpired(entry)) {
+                destroySingleEntryWebView(tab, entry)
+            }
+            val existingWebView = entry.webView
+            if (existingWebView != null) {
+                tab.webView = existingWebView
+                val restoredUrl = tab.suspendedUrl.ifBlank {
+                    entry.url.ifBlank { existingWebView.url.orEmpty() }
+                }
+                tab.url = restoredUrl
+                tab.title = tab.suspendedTitle.ifBlank {
+                    entry.title.ifBlank {
+                        existingWebView.title?.takeIf { !it.equals("about:blank", ignoreCase = true) }.orEmpty()
+                    }
+                }
+                tab.faviconPath = tab.suspendedFaviconPath
+                    ?: entry.faviconPath
+                    ?: lookupCachedFaviconForUrl(restoredUrl)
+                tab.thumbnail = tab.suspendedThumbnail ?: entry.thumbnail
+                clearSuspendedWebState(tab)
+                tab.isLoading = entry.isLoading
+                tab.progress = if (entry.isLoading) entry.progress else 100
+                syncCookiePolicy(tab, existingWebView)
+                resumeEntryWebView(entry)
+                tab.activePageVersion++
+                syncNavigationFlags(tab)
+            } else {
+                clearSuspendedWebState(tab)
+                switchToPageEntry(tab, tab.currentPageIndex, isNavigatingBack = false)
+            }
+            return true
+        }
+
+        val entry = tab.activeEntry ?: return false
+        val webView = entry.webView
+        if (entry.internalBackSteps > 0 && webView != null && webView.canGoForward()) {
+            resetCapsuleScrollVisibility()
+            val epoch = ++tab.navigationEpoch
             tab.sourceBookmarkId = null
-            webView.goBack()
-            syncNavigationFlags(tab, webView)
-            true
-        } else {
-            false
+            entry.internalBackSteps = (entry.internalBackSteps - 1).coerceAtLeast(0)
+            entry.isInternalHistoryNavigating = true
+            webView.goForward()
+            syncAfterHistoryNavigation(tab, entry, webView, epoch)
+            return true
+        }
+        if (tab.currentPageIndex < tab.pageStack.lastIndex) {
+            switchToPageEntry(tab, tab.currentPageIndex + 1, isNavigatingBack = false)
+            return true
+        }
+        if (webView != null && webView.canGoForward()) {
+            resetCapsuleScrollVisibility()
+            val epoch = ++tab.navigationEpoch
+            tab.sourceBookmarkId = null
+            entry.isInternalHistoryNavigating = true
+            webView.goForward()
+            syncAfterHistoryNavigation(tab, entry, webView, epoch)
+            return true
+        }
+        return false
+    }
+
+    private fun clearSuspendedWebState(tab: BrowserTab) {
+        tab.suspendedUrl = ""
+        tab.suspendedTitle = ""
+        tab.suspendedFaviconPath = null
+        tab.suspendedThumbnail = null
+    }
+
+    private fun syncAfterHistoryNavigation(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        webView: WebView,
+        epoch: Int,
+    ) {
+        syncNavigationFlags(tab)
+        webView.post {
+            if (tab.activeEntry === entry &&
+                entry.webView === webView &&
+                tab.navigationEpoch == epoch &&
+                !tab.isHomePage
+            ) {
+                entry.isInternalHistoryNavigating = false
+                syncRestoredPageState(
+                    tab = tab,
+                    entry = entry,
+                    webView = webView,
+                    markComplete = !entry.isLoading,
+                )
+            }
+        }
+    }
+
+    private fun syncRestoredPageState(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        webView: WebView,
+        markComplete: Boolean,
+    ) {
+        if (entry.webView !== webView) return
+        val currentUrl = webView.url?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+        if (!currentUrl.isNullOrBlank()) {
+            val oldHost = UrlUtils.extractNormalizedHost(entry.url)
+            val newHost = UrlUtils.extractNormalizedHost(currentUrl)
+            entry.url = currentUrl
+            if (oldHost != newHost || entry.faviconPath == null) {
+                entry.faviconPath = lookupCachedFaviconForUrl(currentUrl)
+            }
+        }
+        webView.title
+            ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+            ?.let { entry.title = it }
+        if (markComplete) {
+            entry.isLoading = false
+            entry.progress = 100
+        }
+        if (tab.activeEntry === entry && !tab.isHomePage) {
+            tab.url = entry.url
+            if (entry.title.isNotBlank()) {
+                tab.title = entry.title
+            }
+            tab.faviconPath = entry.faviconPath
+            tab.isLoading = entry.isLoading
+            tab.progress = entry.progress
+            syncNavigationFlags(tab)
         }
     }
 
     fun reloadOrStop(tab: BrowserTab = activeTab) {
-        val webView = tab.webView ?: return
+        val entry = tab.activeEntry ?: return
+        val webView = entry.webView ?: return
         if (tab.isHomePage) return
         if (tab.isLoading) {
             webView.stopLoading()
+            entry.isLoading = false
+            entry.isReloading = false
             tab.isLoading = false
         } else {
+            entry.isReloading = true
+            entry.isLoading = true
+            entry.progress = 10
             tab.isLoading = true
             tab.progress = 10
             webView.reload()
@@ -384,25 +613,38 @@ class BrowserTabManager(
 
     fun toggleDesktopMode(tab: BrowserTab = activeTab) {
         tab.isDesktopMode = !tab.isDesktopMode
-        val webView = tab.webView
+        val activeEntry = tab.activeEntry
+        tab.pageStack.forEach { entry ->
+            if (entry !== activeEntry && entry.webView != null) {
+                destroySingleEntryWebView(tab, entry)
+            }
+        }
+        val webView = activeEntry?.webView
         if (webView != null && !tab.isHomePage) {
             applyTabSettings(tab, webView)
             webView.reload()
         }
+        tab.activePageVersion++
         onMessage(if (tab.isDesktopMode) "已切换为桌面版网页" else "已切换为移动版网页")
     }
 
     fun toggleIncognitoMode() {
-        globalIncognito = !globalIncognito
-        val current = activeTab
-        current.isIncognito = globalIncognito
-        current.webView?.let { applyTabSettings(current, it) }
-        onMessage(if (globalIncognito) "已开启无痕浏览" else "已关闭无痕浏览")
+        val targetIncognito = !activeTab.isIncognito
+        globalIncognito = targetIncognito
+        val existingTarget = _tabs.lastOrNull { it.isIncognito == targetIncognito }
+        if (existingTarget != null) {
+            switchToTab(existingTarget.id)
+        } else {
+            createNewTab(switchToNew = true, incognito = targetIncognito)
+        }
+        onMessage(if (targetIncognito) "已开启无痕浏览" else "已关闭无痕浏览")
     }
 
     fun clearWebCacheOnly() {
         _tabs.forEach { tab ->
-            tab.webView?.clearCache(true)
+            tab.pageStack.forEach { entry ->
+                entry.webView?.clearCache(true)
+            }
         }
         onMessage("已清除网页缓存")
     }
@@ -420,15 +662,34 @@ class BrowserTabManager(
             db.clearFormData()
         }
         _tabs.forEach { tab ->
-            tab.webView?.clearFormData()
+            tab.pageStack.forEach { entry ->
+                entry.webView?.clearFormData()
+            }
         }
         onMessage("已清除登录凭证与站点数据")
     }
 
     fun clearWebViewNavigationHistory() {
         _tabs.forEach { tab ->
-            tab.webView?.clearHistory()
-            tab.canGoBack = false
+            if (tab.isHomePage) {
+                destroyTabPages(tab)
+            } else {
+                val activeEntry = tab.activeEntry
+                tab.pageStack.toList().forEach { entry ->
+                    if (entry !== activeEntry) {
+                        destroySingleEntryWebView(tab, entry)
+                        tab.pageStack.remove(entry)
+                    }
+                }
+                tab.currentPageIndex = if (tab.pageStack.isEmpty()) -1 else 0
+                activeEntry?.let { entry ->
+                    entry.internalBackSteps = 0
+                    entry.isInternalHistoryNavigating = false
+                    entry.webView?.clearHistory()
+                }
+                tab.activePageVersion++
+            }
+            syncNavigationFlags(tab)
         }
     }
 
@@ -445,21 +706,105 @@ class BrowserTabManager(
             db.clearFormData()
         }
         _tabs.forEach { tab ->
-            tab.webView?.apply {
-                clearCache(true)
-                clearFormData()
-                clearHistory()
+            if (tab.isHomePage) {
+                destroyTabPages(tab)
+            } else {
+                val activeEntry = tab.activeEntry
+                tab.pageStack.toList().forEach { entry ->
+                    if (entry !== activeEntry) {
+                        destroySingleEntryWebView(tab, entry)
+                        tab.pageStack.remove(entry)
+                    }
+                }
+                tab.currentPageIndex = if (tab.pageStack.isEmpty()) -1 else 0
+                activeEntry?.let { entry ->
+                    entry.internalBackSteps = 0
+                    entry.isInternalHistoryNavigating = false
+                    entry.webView?.apply {
+                        clearCache(true)
+                        clearFormData()
+                        clearHistory()
+                    }
+                }
+                tab.activePageVersion++
             }
-            tab.canGoBack = false
+            syncNavigationFlags(tab)
         }
         onMessage("已清除全部浏览数据")
     }
 
+    private fun ensureActiveEntry(tab: BrowserTab): TabPageEntry {
+        tab.activeEntry?.let { return it }
+        val entry = TabPageEntry(
+            webView = null,
+            url = tab.url,
+            title = tab.title,
+            faviconPath = tab.faviconPath,
+            progress = tab.progress,
+            isLoading = tab.isLoading,
+        )
+        tab.pageStack.add(entry)
+        tab.currentPageIndex = tab.pageStack.lastIndex
+        return entry
+    }
+
     fun getOrCreateWebView(tab: BrowserTab): WebView {
-        tab.webView?.let { return it }
-        val webView = createConfiguredWebView(tab)
+        val entry = ensureActiveEntry(tab)
+        entry.webView?.let { existing ->
+            tab.webView = existing
+            return existing
+        }
+        val webView = createConfiguredWebView(tab, entry)
+        entry.webView = webView
         tab.webView = webView
+        trimLiveWebViews(protectedTab = tab, protectedEntry = entry)
         return webView
+    }
+
+    fun syncTabWebViewsToContainer(
+        tab: BrowserTab,
+        container: FrameLayout,
+        isActiveTab: Boolean,
+    ) {
+        if (tab.isHomePage) {
+            container.removeAllViews()
+            return
+        }
+        val activeWebView = getOrCreateWebView(tab)
+        val liveViews = tab.pageStack.asSequence().mapNotNull { it.webView }.toSet()
+
+        for (i in container.childCount - 1 downTo 0) {
+            val child = container.getChildAt(i)
+            if (child !in liveViews) {
+                container.removeViewAt(i)
+            }
+        }
+
+        if (activeWebView.parent !== container) {
+            (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+            container.addView(
+                activeWebView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+
+        val wasHidden = activeWebView.visibility != View.VISIBLE
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            child.visibility = if (child === activeWebView) View.VISIBLE else View.GONE
+        }
+        activeWebView.bringToFront()
+
+        if (isActiveTab) {
+            tab.activeEntry?.let { resumeEntryWebView(it) }
+        }
+        if (wasHidden) {
+            activeWebView.requestFocus()
+            activeWebView.postInvalidateOnAnimation()
+        }
     }
 
     fun captureActiveTabThumbnail() {
@@ -467,71 +812,411 @@ class BrowserTabManager(
     }
 
     fun captureThumbnail(tab: BrowserTab) {
-        val webView = tab.webView ?: return
-        if (tab.isHomePage || webView.width <= 0 || webView.height <= 0) return
-        runCatching {
-            val targetWidth = 360
-            val scale = targetWidth.toFloat() / webView.width.toFloat()
-            val targetHeight = (webView.height * scale).toInt().coerceIn(220, 640)
-            val bitmap = createBitmap(targetWidth, targetHeight, Bitmap.Config.RGB_565)
-            val canvas = Canvas(bitmap)
-            canvas.drawColor(android.graphics.Color.WHITE)
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            tab.thumbnail = bitmap.asImageBitmap()
-        }
+        val webView = tab.activeEntry?.webView ?: tab.webView ?: return
+        if (tab.isHomePage) return
+        val imageBitmap = WebViewNavigationHelper.captureThumbnail(webView) ?: return
+        tab.thumbnail = imageBitmap
+        tab.activeEntry?.thumbnail = imageBitmap
     }
 
     fun onHostResume() {
-        activeTab.webView?.onResume()
+        if (!activeTab.isHomePage) {
+            activeTab.activeEntry?.let { resumeEntryWebView(it) }
+        }
     }
 
     fun onHostPause() {
         flushCookiesIfNeeded()
-        _tabs.forEach { it.webView?.onPause() }
+        _tabs.forEach { pauseTabWebViews(it) }
     }
 
     fun onHostStop() {
         flushCookiesIfNeeded()
     }
 
+    fun onTrimMemory(level: Int) {
+        val currentActive = _tabs.firstOrNull { it.id == activeTabId }
+        val activeEntry = currentActive?.activeEntry
+
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            _tabs.forEach { tab ->
+                tab.pageStack.forEach { entry ->
+                    if (entry !== activeEntry && entry.webView != null) {
+                        destroySingleEntryWebView(tab, entry)
+                    }
+                }
+                tab.activePageVersion++
+            }
+            return
+        }
+
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            val previousEntry = currentActive?.let { tab ->
+                val prevIndex = tab.currentPageIndex - 1
+                if (prevIndex >= 0) tab.pageStack.getOrNull(prevIndex) else null
+            }
+            _tabs.forEach { tab ->
+                tab.pageStack.forEach { entry ->
+                    if (entry !== activeEntry && entry !== previousEntry && entry.webView != null) {
+                        destroySingleEntryWebView(tab, entry)
+                    }
+                }
+                tab.activePageVersion++
+            }
+        }
+    }
+
     fun destroyAll() {
         flushCookiesIfNeeded()
         ioExecutor.shutdownNow()
-        _tabs.forEach { destroyTabWebView(it) }
+        _tabs.forEach { destroyTabPages(it) }
         _tabs.clear()
     }
 
-    private inner class FaviconBridge(private val tab: BrowserTab) {
-        @JavascriptInterface
-        fun onRenderedIcon(requestEpoch: Int, pageUrl: String?, dataUrl: String?) {
-            if (pageUrl.isNullOrBlank() || dataUrl.isNullOrBlank()) return
-            if (!dataUrl.startsWith("data:image/png;base64,", ignoreCase = true)) return
-            if (dataUrl.length > 512_000) return
+    private fun isEntryCacheExpired(
+        entry: TabPageEntry,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = entry.pausedAtMs > 0L && (nowMs - entry.pausedAtMs) > STACKED_PAGE_TTL_MS
 
-            val bookmarkId = tab.sourceBookmarkId
+    private fun pauseEntryWebView(entry: TabPageEntry) {
+        val wv = entry.webView ?: return
+        if (entry.pausedAtMs == 0L) {
+            entry.pausedAtMs = System.currentTimeMillis()
+        }
+        if (!entry.isWebViewPaused) {
+            wv.onPause()
+            entry.isWebViewPaused = true
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO) && !entry.isAudioMuted) {
             runCatching {
-                ioExecutor.execute {
-                    val savedPath = FaviconFetcher.saveDataUrlIcon(context, pageUrl, dataUrl)
-                    if (savedPath != null) {
-                        mainHandler.post {
-                            commitCapturedFavicon(
-                                tab = tab,
-                                bookmarkId = bookmarkId,
-                                pageUrl = pageUrl,
-                                savedPath = savedPath,
-                                requestEpoch = requestEpoch,
-                            )
+                WebViewCompat.setAudioMuted(wv, true)
+                entry.isAudioMuted = true
+            }
+        }
+        runCatching {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+        }
+    }
+
+    private fun resumeEntryWebView(entry: TabPageEntry) {
+        val wv = entry.webView ?: return
+        entry.pausedAtMs = 0L
+        entry.lastAccessTimeMs = System.currentTimeMillis()
+        runCatching {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
+        if (entry.isAudioMuted && WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+            runCatching {
+                WebViewCompat.setAudioMuted(wv, false)
+                entry.isAudioMuted = false
+            }
+        }
+        if (entry.isWebViewPaused) {
+            wv.onResume()
+            entry.isWebViewPaused = false
+        }
+    }
+
+    private fun pauseTabWebViews(tab: BrowserTab) {
+        tab.pageStack.forEach { pauseEntryWebView(it) }
+    }
+
+    private fun truncateForwardEntries(tab: BrowserTab) {
+        while (tab.pageStack.lastIndex > tab.currentPageIndex) {
+            val removed = tab.pageStack.removeAt(tab.pageStack.lastIndex)
+            destroySingleEntryWebView(tab, removed)
+        }
+    }
+
+    private fun trimLiveWebViews(protectedTab: BrowserTab, protectedEntry: TabPageEntry?) {
+        val nowMs = System.currentTimeMillis()
+        _tabs.forEach { tab ->
+            tab.pageStack.forEach { entry ->
+                if (entry.webView != null &&
+                    entry !== protectedEntry &&
+                    entry !== tab.activeEntry &&
+                    isEntryCacheExpired(entry, nowMs)
+                ) {
+                    destroySingleEntryWebView(tab, entry)
+                }
+            }
+        }
+
+        while (protectedTab.pageStack.count { it.webView != null } > MAX_LIVE_WEBVIEWS_PER_TAB) {
+            val victim = protectedTab.pageStack.withIndex()
+                .filter { (_, entry) ->
+                    entry.webView != null &&
+                        entry !== protectedEntry &&
+                        entry !== protectedTab.activeEntry
+                }
+                .maxWithOrNull(
+                    compareBy<IndexedValue<TabPageEntry>> {
+                        abs(it.index - protectedTab.currentPageIndex)
+                    }.thenByDescending { it.value.lastAccessTimeMs },
+                )
+                ?.value ?: break
+            destroySingleEntryWebView(protectedTab, victim)
+        }
+
+        val currentActiveTab = _tabs.firstOrNull { it.id == activeTabId }
+        while (_tabs.sumOf { t -> t.pageStack.count { it.webView != null } } > MAX_TOTAL_LIVE_WEBVIEWS) {
+            data class Candidate(
+                val tab: BrowserTab,
+                val index: Int,
+                val entry: TabPageEntry,
+                val tier: Int,
+                val distance: Int,
+            )
+
+            val candidate = _tabs.asSequence().flatMap { tab ->
+                tab.pageStack.asSequence().mapIndexedNotNull { idx, entry ->
+                    val isActiveTabActiveEntry =
+                        tab === currentActiveTab && entry === tab.activeEntry
+                    if (entry.webView == null || entry === protectedEntry || isActiveTabActiveEntry) {
+                        null
+                    } else {
+                        val tier = when {
+                            tab !== currentActiveTab && entry !== tab.activeEntry -> 0
+                            tab === currentActiveTab -> 1
+                            else -> 2
                         }
+                        Candidate(
+                            tab = tab,
+                            index = idx,
+                            entry = entry,
+                            tier = tier,
+                            distance = abs(idx - tab.currentPageIndex),
+                        )
                     }
+                }
+            }.minWithOrNull(
+                compareBy<Candidate> { it.tier }
+                    .thenByDescending { it.distance }
+                    .thenBy { it.entry.lastAccessTimeMs },
+            ) ?: break
+
+            destroySingleEntryWebView(candidate.tab, candidate.entry)
+        }
+    }
+
+    private fun shouldPushStackedPage(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        view: WebView?,
+        request: WebResourceRequest,
+        urlString: String,
+    ): Boolean {
+        if (view == null) return false
+        if (tab.activeEntry !== entry || entry.webView !== view || tab.isHomePage) return false
+        if (!request.isForMainFrame || request.isRedirect || !request.hasGesture()) return false
+        if (!request.method.equals("GET", ignoreCase = true)) return false
+        if (!UrlUtils.isHttpOrHttpsUrl(urlString)) return false
+        if (!entry.hasCommittedContent) return false
+
+        val currentUrl = view.url?.takeIf { UrlUtils.isHttpOrHttpsUrl(it) }
+            ?: entry.url.takeIf { UrlUtils.isHttpOrHttpsUrl(it) }
+            ?: return false
+        return !UrlUtils.isSameDocumentIgnoringFragment(currentUrl, urlString)
+    }
+
+    private fun pushStackedPage(
+        tab: BrowserTab,
+        urlString: String,
+        referer: String?,
+        clearSourceBookmark: Boolean,
+        initialTitle: String?,
+    ) {
+        resetCapsuleScrollVisibility()
+        tab.navigationEpoch++
+        clearSuspendedWebState(tab)
+
+        val currentEntry = tab.activeEntry
+        currentEntry?.let {
+            it.internalBackSteps = 0
+            it.isInternalHistoryNavigating = false
+            pauseEntryWebView(it)
+        }
+
+        truncateForwardEntries(tab)
+
+        if (clearSourceBookmark) {
+            tab.sourceBookmarkId = null
+        }
+
+        val resolvedTitle = initialTitle?.takeIf { it.isNotBlank() }
+            ?: UrlUtils.extractDisplayHost(urlString)
+        val resolvedFavicon = if (clearSourceBookmark) {
+            lookupCachedFaviconForUrl(urlString)
+        } else {
+            tab.faviconPath ?: lookupCachedFaviconForUrl(urlString)
+        }
+
+        val newEntry = TabPageEntry(
+            webView = null,
+            url = urlString,
+            title = resolvedTitle,
+            faviconPath = resolvedFavicon,
+            progress = 10,
+            isLoading = true,
+            hasCommittedContent = false,
+            lastAccessTimeMs = System.currentTimeMillis(),
+        )
+        tab.pageStack.add(newEntry)
+        tab.currentPageIndex = tab.pageStack.lastIndex
+
+        val newWebView = createConfiguredWebView(tab, newEntry)
+        newEntry.webView = newWebView
+        tab.webView = newWebView
+
+        tab.isHomePage = false
+        tab.url = urlString
+        tab.title = resolvedTitle
+        tab.faviconPath = resolvedFavicon
+        tab.isLoading = true
+        tab.progress = 10
+        tab.thumbnail = null
+        tab.activePageVersion++
+
+        syncCookiePolicy(tab, newWebView)
+        resumeEntryWebView(newEntry)
+        syncNavigationFlags(tab)
+        trimLiveWebViews(protectedTab = tab, protectedEntry = newEntry)
+
+        if (!referer.isNullOrBlank()) {
+            newWebView.loadUrl(urlString, mapOf("Referer" to referer))
+        } else {
+            newWebView.loadUrl(urlString)
+        }
+    }
+
+    private fun switchToPageEntry(
+        tab: BrowserTab,
+        targetIndex: Int,
+        isNavigatingBack: Boolean,
+    ) {
+        if (targetIndex !in tab.pageStack.indices) return
+        val oldEntry = tab.activeEntry
+        if (oldEntry != null && oldEntry !== tab.pageStack[targetIndex]) {
+            oldEntry.thumbnail = tab.thumbnail
+            if (isNavigatingBack && !oldEntry.hasCommittedContent) {
+                oldEntry.webView?.stopLoading()
+                destroySingleEntryWebView(tab, oldEntry)
+            } else {
+                pauseEntryWebView(oldEntry)
+            }
+        }
+
+        tab.currentPageIndex = targetIndex
+        val targetEntry = tab.pageStack[targetIndex]
+
+        resetCapsuleScrollVisibility()
+        tab.navigationEpoch++
+        tab.sourceBookmarkId = null
+        clearSuspendedWebState(tab)
+
+        if (targetEntry.webView != null && isEntryCacheExpired(targetEntry)) {
+            destroySingleEntryWebView(tab, targetEntry)
+        }
+
+        val liveWebView = targetEntry.webView
+        if (liveWebView != null) {
+            tab.webView = liveWebView
+            tab.isHomePage = false
+            val restoredUrl = liveWebView.url
+                ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                ?: targetEntry.url
+            if (restoredUrl.isNotBlank()) {
+                targetEntry.url = restoredUrl
+                if (targetEntry.faviconPath == null) {
+                    targetEntry.faviconPath = lookupCachedFaviconForUrl(restoredUrl)
+                }
+            }
+            liveWebView.title
+                ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                ?.let { targetEntry.title = it }
+
+            tab.url = targetEntry.url
+            tab.title = targetEntry.title
+            tab.faviconPath = targetEntry.faviconPath ?: lookupCachedFaviconForUrl(targetEntry.url)
+            tab.thumbnail = targetEntry.thumbnail
+            tab.isLoading = targetEntry.isLoading
+            tab.progress = if (targetEntry.isLoading) targetEntry.progress else 100
+            syncCookiePolicy(tab, liveWebView)
+            resumeEntryWebView(targetEntry)
+            tab.activePageVersion++
+            syncNavigationFlags(tab)
+        } else {
+            val recreated = createConfiguredWebView(tab, targetEntry)
+            targetEntry.webView = recreated
+            targetEntry.isLoading = true
+            targetEntry.progress = 10
+            targetEntry.hasCommittedContent = false
+            targetEntry.internalBackSteps = 0
+            targetEntry.isInternalHistoryNavigating = false
+            targetEntry.thumbnail = null
+            tab.webView = recreated
+            tab.isHomePage = false
+            tab.url = targetEntry.url
+            tab.title = targetEntry.title.ifBlank { UrlUtils.extractDisplayHost(targetEntry.url) }
+            tab.faviconPath = targetEntry.faviconPath ?: lookupCachedFaviconForUrl(targetEntry.url)
+            tab.thumbnail = null
+            tab.isLoading = true
+            tab.progress = 10
+            tab.activePageVersion++
+            syncCookiePolicy(tab, recreated)
+            resumeEntryWebView(targetEntry)
+            syncNavigationFlags(tab)
+            trimLiveWebViews(protectedTab = tab, protectedEntry = targetEntry)
+            if (targetEntry.url.isNotBlank()) {
+                recreated.loadUrl(targetEntry.url)
+            }
+        }
+    }
+
+    private fun popUncommittedEntryIfNeeded(tab: BrowserTab, entry: TabPageEntry) {
+        if (entry.hasCommittedContent) return
+        if (tab.activeEntry !== entry || tab.currentPageIndex <= 0) return
+
+        val removedIndex = tab.currentPageIndex
+        destroySingleEntryWebView(tab, entry)
+        tab.pageStack.removeAt(removedIndex)
+        tab.currentPageIndex = (removedIndex - 1).coerceIn(0, tab.pageStack.lastIndex)
+
+        val restoredEntry = tab.activeEntry ?: return
+        tab.navigationEpoch++
+        tab.isHomePage = false
+        tab.webView = restoredEntry.webView
+        tab.url = restoredEntry.url
+        tab.title = restoredEntry.title
+        tab.faviconPath = restoredEntry.faviconPath ?: lookupCachedFaviconForUrl(restoredEntry.url)
+        tab.isLoading = restoredEntry.isLoading
+        tab.progress = if (restoredEntry.isLoading) restoredEntry.progress else 100
+        restoredEntry.webView?.let { syncCookiePolicy(tab, it) }
+        resumeEntryWebView(restoredEntry)
+        tab.activePageVersion++
+        syncNavigationFlags(tab)
+    }
+
+    @SuppressLint("WrongConstant")
+    @androidx.annotation.OptIn(WebSettingsCompat.ExperimentalBackForwardCacheSettings::class)
+    private fun configureBackForwardCache(settings: WebSettings) {
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
+                WebSettingsCompat.setBackForwardCacheEnabled(settings, true)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE_SETTINGS_EXPERIMENTAL_V3)) {
+                val bfCache = WebSettingsCompat.getBackForwardCacheSettings(settings)
+                bfCache.timeoutSeconds = BFCACHE_TIMEOUT_SECONDS
+                bfCache.maxPagesInCache = BFCACHE_MAX_PAGES
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE_SETTINGS_EXPERIMENTAL_V4)) {
+                    bfCache.isKeepForwardEntriesEnabled = true
                 }
             }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(tab: BrowserTab): WebView {
+    private fun createConfiguredWebView(tab: BrowserTab, entry: TabPageEntry): WebView {
         return ObservableWebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -543,34 +1228,69 @@ class BrowserTabManager(
             overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
 
             onVerticalScrollChanged = { scrollY, deltaY ->
-                handleWebViewScroll(tab, scrollY, deltaY)
+                if (tab.activeEntry === entry) {
+                    handleWebViewScroll(tab, scrollY, deltaY)
+                }
             }
             onVerticalTouchGesture = { deltaY ->
-                handleWebViewTouchGesture(tab, deltaY)
+                if (tab.activeEntry === entry) {
+                    handleWebViewTouchGesture(tab, deltaY)
+                }
             }
 
-            addJavascriptInterface(FaviconBridge(tab), FAVICON_BRIDGE_NAME)
-
+            // Do NOT attach addJavascriptInterface here: injected JS bridges can prevent
+            // Chromium WebView from keeping pages eligible for Back/Forward Cache (BFCache).
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 builtInZoomControls = true
                 displayZoomControls = false
                 loadsImagesAutomatically = true
                 mediaPlaybackRequiresUserGesture = false
-                setSupportMultipleWindows(true)
+                // Globally disable opening web pages in new tabs (single-page flow).
+                setSupportMultipleWindows(false)
                 javaScriptCanOpenWindowsAutomatically = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 allowContentAccess = true
                 if (defaultMobileUserAgent == null) {
                     defaultMobileUserAgent = userAgentString
                 }
+                configureBackForwardCache(this)
             }
 
             applyTabSettings(tab, this)
+
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER)) {
+                runCatching {
+                    WebViewCompat.addNavigationListener(
+                        this,
+                        object : NavigationListener {
+                            override fun onNavigationCompleted(navigation: Navigation) {
+                                if (entry.webView !== this@apply || !navigation.didCommit()) return
+                                entry.hasCommittedContent = true
+                                entry.isInternalHistoryNavigating = false
+                                entry.isReloading = false
+                                if (!navigation.isHistory && !navigation.isRestore && !navigation.isReload) {
+                                    entry.internalBackSteps = 0
+                                    if (tab.activeEntry === entry) {
+                                        truncateForwardEntries(tab)
+                                        syncNavigationFlags(tab)
+                                    }
+                                } else if (navigation.isRestore || navigation.isHistory || navigation.isSameDocument) {
+                                    syncRestoredPageState(
+                                        tab = tab,
+                                        entry = entry,
+                                        webView = this@apply,
+                                        markComplete = navigation.isRestore || navigation.isSameDocument,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -580,59 +1300,126 @@ class BrowserTabManager(
                     val uri = request?.url ?: return false
                     val urlString = uri.toString()
                     if (UrlUtils.isWebUrl(urlString)) {
+                        if (shouldPushStackedPage(tab, entry, view, request, urlString)) {
+                            val currentUrl = view?.url?.takeIf { UrlUtils.isHttpOrHttpsUrl(it) }
+                                ?: entry.url.takeIf { UrlUtils.isHttpOrHttpsUrl(it) }
+                                ?: ""
+                            val headerReferer = request.requestHeaders?.entries
+                                ?.firstOrNull { it.key.equals("referer", ignoreCase = true) }
+                                ?.value
+                                ?.takeIf { it.isNotBlank() }
+                            val referer = headerReferer
+                                ?: currentUrl.takeIf { UrlUtils.isSameOrigin(it, urlString) }
+                            pushStackedPage(
+                                tab = tab,
+                                urlString = urlString,
+                                referer = referer,
+                                clearSourceBookmark = true,
+                                initialTitle = null,
+                            )
+                            return true
+                        }
                         return false
                     }
-                    return handleExternalScheme(urlString, view)
+                    val handled = WebViewNavigationHelper.handleExternalScheme(
+                        context = context,
+                        urlString = urlString,
+                        view = view,
+                        onMessage = onMessage,
+                    )
+                    if (handled) {
+                        popUncommittedEntryIfNeeded(tab, entry)
+                    }
+                    return handled
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    if (tab.isHomePage || tab.webView !== view) return
-                    tab.navigationEpoch++
-                    if (tab.id == activeTabId) {
-                        resetCapsuleScrollVisibility()
+                    if (entry.webView !== view) return
+
+                    if (!entry.isInternalHistoryNavigating && !entry.isReloading) {
+                        entry.internalBackSteps = 0
+                        if (tab.activeEntry === entry && !tab.isHomePage) {
+                            truncateForwardEntries(tab)
+                        }
                     }
+
                     if (!url.isNullOrBlank()) {
-                        val oldHost = UrlUtils.extractNormalizedHost(tab.url)
+                        val oldHost = UrlUtils.extractNormalizedHost(entry.url)
                         val newHost = UrlUtils.extractNormalizedHost(url)
                         if (oldHost.isNotBlank() && oldHost != newHost) {
-                            tab.faviconPath = null
+                            entry.faviconPath = lookupCachedFaviconForUrl(url)
+                        } else if (entry.faviconPath == null) {
+                            entry.faviconPath = lookupCachedFaviconForUrl(url)
                         }
-                        tab.url = url
+                        entry.url = url
                     }
-                    tab.isLoading = true
-                    if (view != null) {
-                        syncNavigationFlags(tab, view)
+                    entry.isLoading = true
+
+                    if (tab.activeEntry === entry && !tab.isHomePage) {
+                        tab.navigationEpoch++
+                        if (tab.id == activeTabId) {
+                            resetCapsuleScrollVisibility()
+                        }
+                        tab.url = entry.url
+                        tab.faviconPath = entry.faviconPath
+                        tab.isLoading = true
+                        syncNavigationFlags(tab)
                     }
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    if (entry.webView !== view) return
+                    entry.hasCommittedContent = true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (tab.isHomePage || tab.webView !== view) return
+                    if (entry.webView !== view) return
+
+                    entry.hasCommittedContent = true
+                    entry.isInternalHistoryNavigating = false
+                    entry.isReloading = false
                     if (!url.isNullOrBlank()) {
-                        tab.url = url
+                        entry.url = url
+                        if (entry.faviconPath == null) {
+                            entry.faviconPath = lookupCachedFaviconForUrl(url)
+                        }
                     }
-                    view?.title?.takeIf { it.isNotBlank() }?.let { tab.title = it }
+                    view?.title?.takeIf { it.isNotBlank() }?.let { entry.title = it }
+                    entry.isLoading = false
+                    entry.progress = 100
+                    flushCookiesIfNeeded(tab)
+
+                    if (tab.activeEntry !== entry || tab.isHomePage || view == null) return
+
+                    tab.url = entry.url
+                    tab.faviconPath = entry.faviconPath
+                    if (entry.title.isNotBlank()) {
+                        tab.title = entry.title
+                    }
                     tab.isLoading = false
                     tab.progress = 100
-                    flushCookiesIfNeeded(tab)
-                    if (view != null) {
-                        syncNavigationFlags(tab, view)
-                        if (!url.isNullOrBlank()) {
-                            if (!tab.isIncognito && UrlUtils.isWebUrl(url)) {
-                                val matchedIcon = tab.faviconPath?.takeIf {
-                                    UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(url)
-                                }
-                                onHistoryRecorded(tab.addressBarTitle, url, matchedIcon)
+                    syncNavigationFlags(tab)
+
+                    if (!url.isNullOrBlank()) {
+                        if (!tab.isIncognito && UrlUtils.isWebUrl(url)) {
+                            val matchedIcon = tab.faviconPath?.takeIf {
+                                UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(url)
                             }
-                            extractAndFetchFavicon(tab, view, url, tab.navigationEpoch)
+                            onHistoryRecorded(tab.addressBarTitle, url, matchedIcon)
                         }
-                        view.postDelayed({
-                            if (!tab.isHomePage && tab.webView === view) {
+                        faviconExtractor.extractAndFetchFavicon(tab, entry, view, url, tab.navigationEpoch)
+                    }
+                    view.postDelayed(
+                        {
+                            if (!tab.isHomePage && tab.activeEntry === entry && entry.webView === view) {
                                 captureThumbnail(tab)
                             }
-                        }, 250)
-                    }
+                        },
+                        250L,
+                    )
                 }
 
                 override fun doUpdateVisitedHistory(
@@ -641,47 +1428,86 @@ class BrowserTabManager(
                     isReload: Boolean,
                 ) {
                     super.doUpdateVisitedHistory(view, url, isReload)
-                    if (tab.isHomePage || tab.webView !== view) return
+                    if (entry.webView !== view) return
                     if (!url.isNullOrBlank()) {
-                        tab.url = url
+                        val oldHost = UrlUtils.extractNormalizedHost(entry.url)
+                        val newHost = UrlUtils.extractNormalizedHost(url)
+                        entry.url = url
+                        if (oldHost != newHost || entry.faviconPath == null) {
+                            entry.faviconPath = lookupCachedFaviconForUrl(url)
+                        }
                     }
-                    if (view != null) {
-                        syncNavigationFlags(tab, view)
+                    view?.title
+                        ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                        ?.let { entry.title = it }
+                    if (tab.activeEntry === entry && !tab.isHomePage) {
+                        tab.url = entry.url
+                        tab.faviconPath = entry.faviconPath
+                        if (entry.title.isNotBlank()) {
+                            tab.title = entry.title
+                        }
+                        syncNavigationFlags(tab)
                     }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    if (entry.webView !== view) return true
+                    val wasActiveVisible = tab.activeEntry === entry && !tab.isHomePage
+                    destroySingleEntryWebView(tab, entry)
+                    if (wasActiveVisible && entry.url.isNotBlank()) {
+                        switchToPageEntry(tab, tab.currentPageIndex, isNavigatingBack = false)
+                        onMessage("页面进程异常，已自动重新加载")
+                    } else {
+                        tab.activePageVersion++
+                    }
+                    return true
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (tab.isHomePage || tab.webView !== view) return
-                    tab.progress = newProgress
-                    tab.isLoading = newProgress in 1..99
-                    if (view != null) {
-                        syncNavigationFlags(tab, view)
+                    if (entry.webView !== view) return
+                    entry.progress = newProgress
+                    entry.isLoading = newProgress in 1..99
+                    if (newProgress >= 35 &&
+                        UrlUtils.isHttpOrHttpsUrl(view?.url ?: entry.url)
+                    ) {
+                        entry.hasCommittedContent = true
+                    }
+                    if (tab.activeEntry === entry && !tab.isHomePage) {
+                        tab.progress = newProgress
+                        tab.isLoading = entry.isLoading
+                        syncNavigationFlags(tab)
                     }
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
-                    if (tab.isHomePage || tab.webView !== view) return
+                    if (entry.webView !== view) return
                     if (!title.isNullOrBlank() && !title.equals("about:blank", ignoreCase = true)) {
-                        tab.title = title
-                        val currentUrl = view?.url ?: tab.url
-                        if (!tab.isIncognito && !tab.isLoading && UrlUtils.isWebUrl(currentUrl)) {
-                            val matchedIcon = tab.faviconPath?.takeIf {
-                                UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(currentUrl)
+                        entry.title = title
+                        if (tab.activeEntry === entry && !tab.isHomePage) {
+                            tab.title = title
+                            val currentUrl = view?.url ?: tab.url
+                            if (!tab.isIncognito && !tab.isLoading && UrlUtils.isWebUrl(currentUrl)) {
+                                val matchedIcon = tab.faviconPath?.takeIf {
+                                    UrlUtils.extractNormalizedHost(tab.url) == UrlUtils.extractNormalizedHost(currentUrl)
+                                }
+                                onHistoryRecorded(title, currentUrl, matchedIcon)
                             }
-                            onHistoryRecorded(title, currentUrl, matchedIcon)
                         }
                     }
                 }
 
                 override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
-                    if (tab.isHomePage || tab.webView !== view || icon == null) return
+                    if (entry.webView !== view || icon == null) return
                     val currentUrl = view?.url?.takeIf { it.isNotBlank() } ?: return
                     val currentHost = UrlUtils.extractNormalizedHost(currentUrl)
-                    val tabHost = UrlUtils.extractNormalizedHost(tab.url)
-                    if (currentHost.isBlank() || currentHost != tabHost) return
-                    saveBitmapFavicon(tab, currentUrl, icon, tab.navigationEpoch)
+                    val entryHost = UrlUtils.extractNormalizedHost(entry.url)
+                    if (currentHost.isBlank() || currentHost != entryHost) return
+                    faviconExtractor.saveBitmapFavicon(tab, entry, currentUrl, icon, tab.navigationEpoch)
                 }
 
                 override fun onCreateWindow(
@@ -690,12 +1516,8 @@ class BrowserTabManager(
                     isUserGesture: Boolean,
                     resultMsg: Message?,
                 ): Boolean {
-                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                    val popupTab = createNewTab(
-                        initialUrl = null,
-                        switchToNew = true,
-                        incognito = tab.isIncognito,
-                    )
+                    // Globally disabled: never spawn a new tab from a web page.
+                    // If a link target is available, navigate in the current tab instead.
                     val hitResult = view?.hitTestResult
                     val targetUrl = hitResult?.extra?.takeIf { extra ->
                         (hitResult.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
@@ -703,22 +1525,17 @@ class BrowserTabManager(
                             UrlUtils.isWebUrl(extra)
                     }
                     if (!targetUrl.isNullOrBlank()) {
-                        popupTab.url = targetUrl
-                        popupTab.title = UrlUtils.extractDisplayHost(targetUrl)
+                        view.loadUrl(targetUrl)
                     }
-                    popupTab.isHomePage = false
-                    popupTab.isLoading = true
-                    popupTab.progress = 10
-                    val popupWebView = getOrCreateWebView(popupTab)
-                    transport.webView = popupWebView
-                    resultMsg.sendToTarget()
-                    return true
+                    return false
                 }
 
                 override fun onCloseWindow(window: WebView?) {
-                    val target = _tabs.firstOrNull { it.webView === window }
-                    if (target != null) {
-                        closeTab(target.id)
+                    val target = _tabs.firstOrNull { tabItem ->
+                        tabItem.pageStack.any { it.webView === window }
+                    } ?: return
+                    if (target.activeEntry?.webView === window) {
+                        goBack(target)
                     }
                 }
 
@@ -740,359 +1557,98 @@ class BrowserTabManager(
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-                startDownload(url, userAgent, contentDisposition, mimetype)
+                WebViewNavigationHelper.startDownload(
+                    context = context,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimetype = mimetype,
+                    onMessage = onMessage,
+                )
+                popUncommittedEntryIfNeeded(tab, entry)
             }
         }
     }
 
     private fun commitCapturedFavicon(
         tab: BrowserTab,
+        entry: TabPageEntry,
         bookmarkId: String?,
         pageUrl: String,
         savedPath: String,
         requestEpoch: Int,
     ) {
-        if (tab.navigationEpoch != requestEpoch ||
-            tab.isHomePage ||
-            UrlUtils.extractNormalizedHost(tab.url) != UrlUtils.extractNormalizedHost(pageUrl)
+        if (!tab.pageStack.contains(entry) ||
+            UrlUtils.extractNormalizedHost(entry.url) != UrlUtils.extractNormalizedHost(pageUrl)
         ) {
             FaviconFetcher.deleteFileQuietly(savedPath)
             return
         }
-        if (FaviconFetcher.shouldReplaceIcon(tab.faviconPath, savedPath)) {
-            tab.faviconPath = savedPath
+        if (FaviconFetcher.shouldReplaceIcon(entry.faviconPath, savedPath)) {
+            entry.faviconPath = savedPath
+            if (tab.activeEntry === entry && !tab.isHomePage && tab.navigationEpoch == requestEpoch) {
+                tab.faviconPath = savedPath
+            }
+            val host = UrlUtils.extractNormalizedHost(pageUrl)
+            if (host.isNotBlank()) {
+                hostFaviconCache[host] = savedPath
+            }
             onFaviconCaptured(bookmarkId, pageUrl, savedPath, tab.isIncognito)
         } else {
             FaviconFetcher.deleteFileQuietly(savedPath)
         }
     }
 
-    private fun saveBitmapFavicon(
-        tab: BrowserTab,
-        pageUrl: String,
-        bitmap: Bitmap,
-        requestEpoch: Int,
-    ) {
-        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
-        val key = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { pageUrl }
-        val bookmarkId = tab.sourceBookmarkId
-        runCatching {
-            ioExecutor.execute {
-                val savedPath = FaviconFetcher.saveBitmap(context, key, copy)
-                copy.recycle()
-                if (savedPath != null) {
-                    mainHandler.post {
-                        commitCapturedFavicon(
-                            tab = tab,
-                            bookmarkId = bookmarkId,
-                            pageUrl = pageUrl,
-                            savedPath = savedPath,
-                            requestEpoch = requestEpoch,
-                        )
-                    }
-                }
-            }
-        }.onFailure {
-            copy.recycle()
+    private fun syncCookiePolicy(tab: BrowserTab, webView: WebView) {
+        val cookieManager = CookieManager.getInstance()
+        val allowCookies = !tab.isIncognito
+        if (cookieManager.acceptCookie() != allowCookies) {
+            cookieManager.setAcceptCookie(allowCookies)
         }
-    }
-
-    private fun extractAndFetchFavicon(
-        tab: BrowserTab,
-        webView: WebView,
-        pageUrl: String,
-        requestEpoch: Int,
-    ) {
-        if (!pageUrl.startsWith("http://", ignoreCase = true) &&
-            !pageUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            return
+        if (cookieManager.acceptThirdPartyCookies(webView) != allowCookies) {
+            cookieManager.setAcceptThirdPartyCookies(webView, allowCookies)
         }
-        val userAgent = webView.settings.userAgentString
-        val bookmarkId = tab.sourceBookmarkId
-        webView.evaluateJavascript(FAVICON_EXTRACT_JS) { rawResult ->
-            if (tab.navigationEpoch != requestEpoch || tab.isHomePage || tab.webView !== webView) {
-                return@evaluateJavascript
-            }
-            val extracted = parseExtractedFavicons(rawResult)
-            runCatching {
-                ioExecutor.execute {
-                    val savedPath = FaviconFetcher.fetchAndSaveBestIcon(
-                        context = context,
-                        pageUrl = pageUrl,
-                        candidateUrls = extracted.rasterUrls,
-                        userAgent = userAgent,
-                    )
-                    val rasterQuality = FaviconFetcher.parseIconQuality(savedPath)
-                    mainHandler.post {
-                        if (savedPath != null) {
-                            commitCapturedFavicon(
-                                tab = tab,
-                                bookmarkId = bookmarkId,
-                                pageUrl = pageUrl,
-                                savedPath = savedPath,
-                                requestEpoch = requestEpoch,
-                            )
-                        }
-                        // If no crisp raster icon was found and the site provides SVG favicon(s),
-                        // rasterize the SVG inside WebView's HTML5 Canvas (supports inline
-                        // data:image/svg+xml and same-origin .svg icons).
-                        if ((savedPath == null || rasterQuality < 64) &&
-                            extracted.svgUrls.isNotEmpty() &&
-                            tab.navigationEpoch == requestEpoch &&
-                            !tab.isHomePage &&
-                            tab.webView === webView
-                        ) {
-                            renderSvgFaviconsInWebView(
-                                webView = webView,
-                                pageUrl = pageUrl,
-                                svgUrls = extracted.svgUrls,
-                                requestEpoch = requestEpoch,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun renderSvgFaviconsInWebView(
-        webView: WebView,
-        pageUrl: String,
-        svgUrls: List<String>,
-        requestEpoch: Int,
-    ) {
-        val urlsJson = JSONArray(svgUrls.take(3)).toString()
-        val pageUrlJson = JSONObject.quote(pageUrl)
-        val js = """
-            (function(){
-              var urls = $urlsJson;
-              var pageUrl = $pageUrlJson;
-              var epoch = $requestEpoch;
-              var bridge = window.$FAVICON_BRIDGE_NAME;
-              if (!bridge || !urls || !urls.length) return;
-              function ensureSvgDimensions(svgText) {
-                return svgText.replace(/<svg\b([^>]*)>/i, function(match, attrs) {
-                  var hasW = /\bwidth\s*=/i.test(attrs);
-                  var hasH = /\bheight\s*=/i.test(attrs);
-                  if (hasW && hasH) return match;
-                  return '<svg' + attrs + (hasW ? '' : ' width="128"') + (hasH ? '' : ' height="128"') + '>';
-                });
-              }
-              function normalizeDataSvg(url) {
-                try {
-                  if (/^data:image\/svg\+xml;base64,/i.test(url)) {
-                    var raw = atob(url.substring(url.indexOf(',') + 1));
-                    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ensureSvgDimensions(raw));
-                  }
-                  if (/^data:image\/svg\+xml/i.test(url)) {
-                    var comma = url.indexOf(',');
-                    if (comma > 0) {
-                      var decoded = decodeURIComponent(url.substring(comma + 1));
-                      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ensureSvgDimensions(decoded));
-                    }
-                  }
-                } catch (e) {}
-                return url;
-              }
-              function renderFromSrc(src, onFail) {
-                var img = new Image();
-                img.crossOrigin = 'anonymous';
-                img.onload = function() {
-                  try {
-                    var size = 128;
-                    var canvas = document.createElement('canvas');
-                    canvas.width = size;
-                    canvas.height = size;
-                    var ctx = canvas.getContext('2d');
-                    var w = img.naturalWidth || size;
-                    var h = img.naturalHeight || size;
-                    var ratio = Math.min(size / w, size / h);
-                    var dw = Math.max(1, Math.round(w * ratio));
-                    var dh = Math.max(1, Math.round(h * ratio));
-                    ctx.clearRect(0, 0, size, size);
-                    ctx.drawImage(img, Math.floor((size - dw) / 2), Math.floor((size - dh) / 2), dw, dh);
-                    var png = canvas.toDataURL('image/png');
-                    if (png && png.indexOf('data:image/png;base64,') === 0) {
-                      bridge.onRenderedIcon(epoch, pageUrl, png);
-                      return;
-                    }
-                  } catch (e) {}
-                  onFail();
-                };
-                img.onerror = onFail;
-                img.src = src;
-              }
-              function tryIndex(i) {
-                if (i >= urls.length) return;
-                var u = urls[i];
-                if (/^data:/i.test(u)) {
-                  renderFromSrc(normalizeDataSvg(u), function() { tryIndex(i + 1); });
-                } else {
-                  fetch(u, { credentials: 'include' })
-                    .then(function(resp) {
-                      if (!resp.ok) throw new Error('status');
-                      return resp.text();
-                    })
-                    .then(function(text) {
-                      if (!text || text.indexOf('<svg') === -1) throw new Error('not svg');
-                      var dataSrc = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ensureSvgDimensions(text));
-                      renderFromSrc(dataSrc, function() { tryIndex(i + 1); });
-                    })
-                    .catch(function() {
-                      renderFromSrc(u, function() { tryIndex(i + 1); });
-                    });
-                }
-              }
-              tryIndex(0);
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(js, null)
-    }
-
-    private fun parseExtractedFavicons(rawResult: String?): ExtractedFavicons {
-        if (rawResult.isNullOrBlank() || rawResult == "null") {
-            return ExtractedFavicons(emptyList(), emptyList())
-        }
-        return runCatching {
-            val unescaped = if (rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
-                JSONArray("[${rawResult}]").getString(0)
-            } else {
-                rawResult
-            }
-            val obj = JSONObject(unescaped)
-            val rasterArray = obj.optJSONArray("raster")
-            val svgArray = obj.optJSONArray("svg")
-            val raster = buildList {
-                if (rasterArray != null) {
-                    for (i in 0 until rasterArray.length()) {
-                        val item = rasterArray.optString(i).trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
-            }
-            val svg = buildList {
-                if (svgArray != null) {
-                    for (i in 0 until svgArray.length()) {
-                        val item = svgArray.optString(i).trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
-            }
-            ExtractedFavicons(rasterUrls = raster, svgUrls = svg)
-        }.getOrDefault(ExtractedFavicons(emptyList(), emptyList()))
     }
 
     private fun applyTabSettings(tab: BrowserTab, webView: WebView) {
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(!tab.isIncognito)
-        cookieManager.setAcceptThirdPartyCookies(webView, !tab.isIncognito)
+        syncCookiePolicy(tab, webView)
 
-        webView.settings.apply {
-            userAgentString = if (tab.isDesktopMode) {
-                DESKTOP_USER_AGENT
-            } else {
-                defaultMobileUserAgent ?: userAgentString
-            }
-            cacheMode = if (tab.isIncognito) {
-                WebSettings.LOAD_NO_CACHE
-            } else {
-                WebSettings.LOAD_DEFAULT
-            }
+        val settings = webView.settings
+        val targetUa = if (tab.isDesktopMode) {
+            DESKTOP_USER_AGENT
+        } else {
+            defaultMobileUserAgent ?: settings.userAgentString
+        }
+        if (settings.userAgentString != targetUa) {
+            settings.userAgentString = targetUa
+        }
+        val targetCacheMode = if (tab.isIncognito) {
+            WebSettings.LOAD_NO_CACHE
+        } else {
+            WebSettings.LOAD_DEFAULT
+        }
+        if (settings.cacheMode != targetCacheMode) {
+            settings.cacheMode = targetCacheMode
         }
     }
 
-    private fun syncNavigationFlags(tab: BrowserTab, webView: WebView) {
-        tab.canGoBack = webView.canGoBack()
-    }
-
-    private fun handleExternalScheme(urlString: String, view: WebView?): Boolean {
-        if (urlString.startsWith("intent://", ignoreCase = true)) {
-            return runCatching {
-                val intent = Intent.parseUri(urlString, Intent.URI_INTENT_SCHEME).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val packageManager = context.packageManager
-                if (intent.resolveActivity(packageManager) != null) {
-                    context.startActivity(intent)
-                    true
-                } else {
-                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                    if (!fallbackUrl.isNullOrBlank() && UrlUtils.isWebUrl(fallbackUrl)) {
-                        view?.loadUrl(fallbackUrl)
-                        true
-                    } else {
-                        onMessage("未找到可打开此链接的应用")
-                        true
-                    }
-                }
-            }.getOrElse {
-                onMessage("无法打开此外部链接")
-                true
-            }
-        }
-
-        return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlString)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrElse {
-            onMessage("未找到可处理该链接的应用")
-            true
+    private fun syncNavigationFlags(tab: BrowserTab) {
+        tab.canGoBack = !tab.isHomePage
+        tab.canGoForward = if (tab.isHomePage) {
+            tab.pageStack.isNotEmpty()
+        } else {
+            tab.currentPageIndex < tab.pageStack.lastIndex ||
+                tab.activeEntry?.webView?.canGoForward() == true
         }
     }
 
-    private fun startDownload(
-        url: String,
-        userAgent: String?,
-        contentDisposition: String?,
-        mimetype: String?,
-    ) {
-        if (!url.startsWith("http://", ignoreCase = true) &&
-            !url.startsWith("https://", ignoreCase = true)
-        ) {
-            onMessage("暂不支持下载该类型链接")
-            return
-        }
-
-        runCatching {
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(fileName)
-                setDescription("正在下载文件")
-                if (!mimetype.isNullOrBlank()) {
-                    setMimeType(mimetype)
-                }
-                val cookies = CookieManager.getInstance().getCookie(url)
-                if (!cookies.isNullOrBlank()) {
-                    addRequestHeader("Cookie", cookies)
-                }
-                if (!userAgent.isNullOrBlank()) {
-                    addRequestHeader("User-Agent", userAgent)
-                }
-                setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                )
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            }
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            onMessage("已开始下载：$fileName")
-        }.onFailure {
-            onMessage("下载启动失败")
-        }
-    }
-
-    private fun destroyTabWebView(tab: BrowserTab) {
-        tab.webView?.let { wv ->
+    private fun destroySingleEntryWebView(tab: BrowserTab, entry: TabPageEntry) {
+        entry.webView?.let { wv ->
             runCatching {
                 (wv as? ObservableWebView)?.apply {
                     onVerticalScrollChanged = null
                     onVerticalTouchGesture = null
                 }
-                wv.removeJavascriptInterface(FAVICON_BRIDGE_NAME)
                 wv.stopLoading()
                 if (tab.isIncognito) {
                     wv.clearCache(true)
@@ -1103,37 +1659,38 @@ class BrowserTabManager(
                 wv.destroy()
             }
         }
+        entry.webView = null
+        entry.isWebViewPaused = false
+        entry.isAudioMuted = false
+        entry.internalBackSteps = 0
+        entry.isInternalHistoryNavigating = false
+        entry.isReloading = false
+        entry.pausedAtMs = 0L
+        if (tab.activeEntry === entry) {
+            tab.webView = null
+        }
+    }
+
+    private fun destroyTabPages(tab: BrowserTab) {
+        tab.pageStack.toList().forEach { entry ->
+            destroySingleEntryWebView(tab, entry)
+        }
+        tab.pageStack.clear()
+        tab.currentPageIndex = -1
         tab.webView = null
         tab.thumbnail = null
+        clearSuspendedWebState(tab)
+        tab.activePageVersion++
     }
 
     companion object {
-        private const val FAVICON_BRIDGE_NAME = "__browserFaviconBridge"
+        private const val BFCACHE_TIMEOUT_SECONDS = 600L
+        private const val BFCACHE_MAX_PAGES = 10
+        private const val STACKED_PAGE_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_LIVE_WEBVIEWS_PER_TAB = 5
+        private const val MAX_TOTAL_LIVE_WEBVIEWS = 8
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-
-        private const val FAVICON_EXTRACT_JS =
-            "(function(){" +
-                "var raster=[];var svg=[];" +
-                "document.querySelectorAll('link[rel]').forEach(function(el){" +
-                "var rel=(el.getAttribute('rel')||'').toLowerCase();" +
-                "if(rel.indexOf('icon')===-1||!el.href)return;" +
-                "var href=el.href;" +
-                "var type=(el.getAttribute('type')||'').toLowerCase();" +
-                "var lowerHref=href.toLowerCase();" +
-                "var isSvg=type.indexOf('svg')!==-1||lowerHref.indexOf('data:image/svg+xml')===0||lowerHref.split('?')[0].endsWith('.svg');" +
-                "var score=rel.indexOf('apple-touch-icon')!==-1?1000:0;" +
-                "var sizes=(el.getAttribute('sizes')||'').toLowerCase();" +
-                "var m=sizes.match(/(\\d+)x(\\d+)/);" +
-                "if(m){score+=Math.max(parseInt(m[1],10)||0,parseInt(m[2],10)||0);}" +
-                "(isSvg?svg:raster).push({href:href,score:score});" +
-                "});" +
-                "raster.sort(function(a,b){return b.score-a.score;});" +
-                "svg.sort(function(a,b){return b.score-a.score;});" +
-                "var rUrls=[];raster.forEach(function(it){if(rUrls.indexOf(it.href)===-1)rUrls.push(it.href);});" +
-                "var sUrls=[];svg.forEach(function(it){if(sUrls.indexOf(it.href)===-1)sUrls.push(it.href);});" +
-                "return JSON.stringify({raster:rUrls,svg:sUrls});" +
-                "})();"
     }
 }

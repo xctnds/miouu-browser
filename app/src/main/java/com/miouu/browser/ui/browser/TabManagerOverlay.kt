@@ -1,9 +1,18 @@
 package com.miouu.browser.ui.browser
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,30 +41,56 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.util.UrlUtils
 import com.miouu.browser.web.BrowserTab
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun TabManagerOverlay(
     tabs: List<BrowserTab>,
     activeTabId: String,
+    activeTabIsIncognito: Boolean,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
-    onNewTab: () -> Unit,
-    onCloseAll: () -> Unit,
+    onNewTab: (incognito: Boolean) -> Unit,
+    onCloseAll: (incognito: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var selectedIncognito by remember { mutableStateOf(activeTabIsIncognito) }
+
+    val normalTabs = tabs.filter { !it.isIncognito }
+    val incognitoTabs = tabs.filter { it.isIncognito }
+    val displayedTabs = if (selectedIncognito) incognitoTabs else normalTabs
+
+    val canCloseAllCurrentGroup = if (selectedIncognito) {
+        incognitoTabs.isNotEmpty()
+    } else {
+        normalTabs.size > 1 || (normalTabs.isNotEmpty() && incognitoTabs.isNotEmpty())
+    }
+
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val buttonBottomPadding = (navBarBottom + 12.dp) * (2f / 3f)
 
@@ -65,72 +100,144 @@ fun TabManagerOverlay(
             .background(BrowserColors.SurfaceMuted)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(BrowserColors.Background)
                     .statusBarsPadding()
-                    .height(54.dp)
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "页面 (${tabs.size})",
-                    color = BrowserColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-
-                if (tabs.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "全部关闭",
-                        color = BrowserColors.TextSecondary,
+                        text = if (selectedIncognito) {
+                            "无痕页面 (${incognitoTabs.size})"
+                        } else {
+                            "普通页面 (${normalTabs.size})"
+                        },
+                        color = BrowserColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    if (canCloseAllCurrentGroup) {
+                        Text(
+                            text = "全部关闭",
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onCloseAll(selectedIncognito) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+
+                    Text(
+                        text = "完成",
+                        color = BrowserColors.TextPrimary,
                         fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onCloseAll)
+                            .clickable(onClick = onDismiss)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                 }
 
-                Text(
-                    text = "完成",
-                    color = BrowserColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                TabModeSwitcher(
+                    selectedIncognito = selectedIncognito,
+                    normalCount = normalTabs.size,
+                    incognitoCount = incognitoTabs.size,
+                    onSelectMode = { selectedIncognito = it },
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 )
             }
 
             HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 16.dp,
-                    bottom = navBarBottom + 96.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(tabs, key = { it.id }) { tab ->
-                    TabPreviewCard(
-                        tab = tab,
-                        isActive = tab.id == activeTabId,
-                        onSelect = {
-                            onSelectTab(tab.id)
-                            onDismiss()
-                        },
-                        onClose = { onCloseTab(tab.id) },
-                    )
+            if (displayedTabs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = navBarBottom + 96.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 32.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selectedIncognito) {
+                                        BrowserColors.IncognitoBg.copy(alpha = 0.08f)
+                                    } else {
+                                        BrowserColors.Background
+                                    }
+                                )
+                                .border(0.5.dp, BrowserColors.Border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (selectedIncognito) BrowserIcons.Incognito else BrowserIcons.Globe,
+                                contentDescription = null,
+                                tint = BrowserColors.TextSecondary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Text(
+                            text = if (selectedIncognito) "暂无无痕页面" else "暂无普通页面",
+                            color = BrowserColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (selectedIncognito) {
+                                "无痕页面不保存历史记录和登录状态"
+                            } else {
+                                "点击下方按钮新建普通页面"
+                            },
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 16.dp,
+                        bottom = navBarBottom + 96.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(displayedTabs, key = { it.id }) { tab ->
+                        TabPreviewCard(
+                            tab = tab,
+                            isActive = tab.id == activeTabId,
+                            onSelect = {
+                                onSelectTab(tab.id)
+                                onDismiss()
+                            },
+                            onClose = { onCloseTab(tab.id) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
                 }
             }
         }
@@ -143,11 +250,11 @@ fun TabManagerOverlay(
                 .height(48.dp)
                 .clip(CircleShape)
                 .clickable {
-                    onNewTab()
+                    onNewTab(selectedIncognito)
                     onDismiss()
                 },
             shape = CircleShape,
-            color = BrowserColors.TextPrimary,
+            color = if (selectedIncognito) BrowserColors.IncognitoBg else BrowserColors.TextPrimary,
             shadowElevation = 0.dp,
         ) {
             Row(
@@ -162,7 +269,7 @@ fun TabManagerOverlay(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "新建页面",
+                    text = if (selectedIncognito) "新建无痕页面" else "新建普通页面",
                     color = BrowserColors.Background,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -173,17 +280,192 @@ fun TabManagerOverlay(
 }
 
 @Composable
+private fun TabModeSwitcher(
+    selectedIncognito: Boolean,
+    normalCount: Int,
+    incognitoCount: Int,
+    onSelectMode: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(BrowserColors.SurfaceMuted)
+            .border(0.5.dp, BrowserColors.Border, RoundedCornerShape(12.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TabModeSegment(
+            icon = BrowserIcons.Globe,
+            label = "普通页面",
+            count = normalCount,
+            selected = !selectedIncognito,
+            isIncognitoStyle = false,
+            onClick = { onSelectMode(false) },
+            modifier = Modifier.weight(1f),
+        )
+        TabModeSegment(
+            icon = BrowserIcons.Incognito,
+            label = "无痕页面",
+            count = incognitoCount,
+            selected = selectedIncognito,
+            isIncognitoStyle = true,
+            onClick = { onSelectMode(true) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun TabModeSegment(
+    icon: ImageVector,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    isIncognitoStyle: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = when {
+        selected && isIncognitoStyle -> BrowserColors.IncognitoBg
+        selected -> BrowserColors.Background
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        selected && isIncognitoStyle -> BrowserColors.IncognitoText
+        selected -> BrowserColors.TextPrimary
+        else -> BrowserColors.TextSecondary
+    }
+    val borderStroke = if (selected && !isIncognitoStyle) {
+        BorderStroke(0.5.dp, BrowserColors.Border)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(9.dp),
+        color = containerColor,
+        border = borderStroke,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "$label ($count)",
+                color = contentColor,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TabPreviewCard(
     tab: BrowserTab,
     isActive: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val coroutineScope = rememberCoroutineScope()
+    val offsetX = remember(tab.id) { Animatable(0f) }
+    var cardWidthPx by remember(tab.id) { mutableFloatStateOf(1f) }
+    var isDragging by remember(tab.id) { mutableStateOf(false) }
+    var isDismissed by remember(tab.id) { mutableStateOf(false) }
+
+    val dragProgress = (abs(offsetX.value) / (cardWidthPx * 1.15f)).coerceIn(0f, 1f)
+
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .zIndex(if (isDragging || abs(offsetX.value) > 1f) 1f else 0f)
+            .onSizeChanged { size ->
+                if (size.width > 0) {
+                    cardWidthPx = size.width.toFloat()
+                }
+            }
+            .graphicsLayer {
+                translationX = offsetX.value
+                rotationZ = (offsetX.value / cardWidthPx).coerceIn(-1.5f, 1.5f) * 5.5f
+                alpha = (1f - dragProgress * 0.85f).coerceIn(0.12f, 1f)
+            }
+            .draggable(
+                orientation = Orientation.Horizontal,
+                enabled = !isDismissed,
+                state = rememberDraggableState { delta ->
+                    coroutineScope.launch {
+                        offsetX.snapTo(offsetX.value + delta)
+                    }
+                },
+                onDragStarted = {
+                    isDragging = true
+                },
+                onDragStopped = { velocity ->
+                    isDragging = false
+                    val currentOffset = offsetX.value
+                    val dismissThreshold = cardWidthPx * 0.42f
+                    // If the user swipes back toward the center, cancel closing and spring back.
+                    val isSwipingBack =
+                        (currentOffset > 0f && velocity < -300f) ||
+                            (currentOffset < 0f && velocity > 300f)
+                    val isFlingOut =
+                        !isSwipingBack &&
+                            abs(velocity) >= 950f &&
+                            abs(currentOffset) >= cardWidthPx * 0.16f &&
+                            (velocity * currentOffset > 0f)
+                    val shouldDismiss =
+                        !isSwipingBack && (abs(currentOffset) >= dismissThreshold || isFlingOut)
+
+                    if (shouldDismiss) {
+                        isDismissed = true
+                        val direction = if (currentOffset >= 0f) 1f else -1f
+                        val targetX = direction * (cardWidthPx * 1.85f)
+                        coroutineScope.launch {
+                            offsetX.animateTo(
+                                targetValue = targetX,
+                                animationSpec = tween(
+                                    durationMillis = 170,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )
+                            onClose()
+                        }
+                    } else {
+                        coroutineScope.launch {
+                            offsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onSelect),
+            .clickable(
+                enabled = !isDismissed && abs(offsetX.value) < 6f,
+                onClick = onSelect,
+            ),
         shape = RoundedCornerShape(18.dp),
         color = BrowserColors.Background,
         border = BorderStroke(
@@ -200,12 +482,23 @@ private fun TabPreviewCard(
                     .padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (tab.isIncognito) BrowserIcons.Incognito else BrowserIcons.Globe,
-                    contentDescription = null,
-                    tint = if (tab.isIncognito) BrowserColors.TextPrimary else BrowserColors.TextSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
+                if (tab.isHomePage) {
+                    Icon(
+                        imageVector = if (tab.isIncognito) BrowserIcons.Incognito else BrowserIcons.Home,
+                        contentDescription = null,
+                        tint = if (tab.isIncognito) BrowserColors.TextPrimary else BrowserColors.TextSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                } else {
+                    SiteFavicon(
+                        url = tab.url,
+                        title = tab.displayTitle,
+                        iconPath = tab.faviconPath,
+                        iconSize = 16.dp,
+                        fallbackCircleSize = 16.dp,
+                        fallbackFontSize = 9.sp,
+                    )
+                }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = tab.displayTitle,
@@ -253,6 +546,14 @@ private fun TabPreviewCard(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(16.dp),
                     ) {
+                        if (tab.isIncognito) {
+                            Icon(
+                                imageVector = BrowserIcons.Incognito,
+                                contentDescription = null,
+                                tint = BrowserColors.TextSecondary.copy(alpha = 0.65f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.75f)
@@ -273,14 +574,27 @@ private fun TabPreviewCard(
                     }
                 } else {
                     val host = UrlUtils.extractDisplayHost(tab.url).ifBlank { tab.displayTitle }
-                    Text(
-                        text = host,
-                        color = BrowserColors.TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(16.dp),
-                    )
+                    ) {
+                        SiteFavicon(
+                            url = tab.url,
+                            title = tab.displayTitle,
+                            iconPath = tab.faviconPath,
+                            iconSize = 30.dp,
+                            fallbackCircleSize = 30.dp,
+                            fallbackFontSize = 13.sp,
+                        )
+                        Text(
+                            text = host,
+                            color = BrowserColors.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

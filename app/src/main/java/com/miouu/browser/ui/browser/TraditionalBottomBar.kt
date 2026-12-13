@@ -34,11 +34,12 @@ import com.miouu.browser.ui.theme.BrowserTheme
 @Composable
 fun TraditionalBottomBar(
     canGoBack: Boolean,
+    canGoForward: Boolean,
     canRefresh: Boolean,
     isLoading: Boolean,
     tabCount: Int,
     onBackClick: () -> Unit,
-    onNewTabClick: () -> Unit,
+    onForwardClick: () -> Unit,
     onMenuClick: () -> Unit,
     onTabsClick: () -> Unit,
     onRefreshClick: () -> Unit,
@@ -76,16 +77,16 @@ fun TraditionalBottomBar(
             }
 
             TraditionalBarIconButton(
-                enabled = true,
-                contentDescription = "添加页面",
-                onClick = onNewTabClick,
+                enabled = canGoForward,
+                contentDescription = "前进",
+                onClick = onForwardClick,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = BrowserIcons.Add,
-                    contentDescription = "添加页面",
-                    tint = BrowserColors.TextPrimary,
-                    modifier = Modifier.size(22.dp),
+                    imageVector = BrowserIcons.ArrowForward,
+                    contentDescription = "前进",
+                    tint = if (canGoForward) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
+                    modifier = Modifier.size(21.dp),
                 )
             }
 
@@ -161,11 +162,12 @@ private fun TraditionalBottomBarPreview() {
     BrowserTheme {
         TraditionalBottomBar(
             canGoBack = true,
+            canGoForward = true,
             canRefresh = true,
             isLoading = false,
             tabCount = 3,
             onBackClick = {},
-            onNewTabClick = {},
+            onForwardClick = {},
             onMenuClick = {},
             onTabsClick = {},
             onRefreshClick = {},

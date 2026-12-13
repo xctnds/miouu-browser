@@ -2,6 +2,7 @@ package com.miouu.browser.util
 
 import com.miouu.browser.model.SearchEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,6 +32,56 @@ class UrlUtilsTest {
         )
         assertTrue(
             UrlUtils.isWebUrl("https://www.google.com")
+        )
+    }
+
+    @Test
+    fun documentAndOriginHelpers_workOnPureJvm() {
+        assertTrue(UrlUtils.isHttpOrHttpsUrl("https://www.nodeseek.com/post-1-1"))
+        assertTrue(UrlUtils.isHttpOrHttpsUrl("HTTP://example.com"))
+        assertFalse(UrlUtils.isHttpOrHttpsUrl("about:blank"))
+        assertFalse(UrlUtils.isHttpOrHttpsUrl("javascript:void(0)"))
+
+        assertEquals(
+            "https://www.nodeseek.com/post-1-1",
+            UrlUtils.stripFragment("https://www.nodeseek.com/post-1-1#reply-5"),
+        )
+        assertTrue(
+            UrlUtils.isSameDocumentIgnoringFragment(
+                "https://www.nodeseek.com/post-1-1#top",
+                "https://www.nodeseek.com/post-1-1#reply-2",
+            )
+        )
+        assertFalse(
+            UrlUtils.isSameDocumentIgnoringFragment(
+                "https://www.nodeseek.com/page?p=1",
+                "https://www.nodeseek.com/page?p=2",
+            )
+        )
+        assertFalse(
+            UrlUtils.isSameDocumentIgnoringFragment(
+                "https://www.nodeseek.com/",
+                "https://www.nodeseek.com/post-1-1",
+            )
+        )
+
+        assertTrue(
+            UrlUtils.isSameOrigin(
+                "https://www.nodeseek.com/",
+                "https://WWW.NODESEEK.COM:443/post-123-1",
+            )
+        )
+        assertFalse(
+            UrlUtils.isSameOrigin(
+                "http://www.nodeseek.com/",
+                "https://www.nodeseek.com/",
+            )
+        )
+        assertFalse(
+            UrlUtils.isSameOrigin(
+                "https://www.nodeseek.com/",
+                "https://www.bilibili.com/",
+            )
         )
     }
 }

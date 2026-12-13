@@ -1,6 +1,5 @@
 package com.miouu.browser.ui.home
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -12,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,10 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -84,11 +79,10 @@ import com.miouu.browser.R
 import com.miouu.browser.model.Bookmark
 import com.miouu.browser.model.SearchEngine
 import com.miouu.browser.ui.browser.BookmarkEditorDialog
+import com.miouu.browser.ui.browser.SiteFavicon
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.ui.theme.BrowserTheme
-import com.miouu.browser.util.UrlUtils
-import java.io.File
 
 @Composable
 fun HomeScreen(
@@ -518,7 +512,6 @@ private fun SearchEngineBadge(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookmarkTile(
     bookmark: Bookmark,
@@ -529,42 +522,6 @@ private fun BookmarkTile(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val host = remember(bookmark.url) { UrlUtils.extractNormalizedHost(bookmark.url) }
-    val builtInIconRes = remember(host) {
-        when {
-            host == "google.com" || host.endsWith(".google.com") || host.startsWith("google.") ->
-                R.drawable.ic_search_google
-            host == "bilibili.com" || host.endsWith(".bilibili.com") ->
-                R.drawable.ic_bookmark_bilibili
-            host == "bing.com" || host.endsWith(".bing.com") ->
-                R.drawable.ic_search_bing
-            else -> null
-        }
-    }
-    val faviconBitmap = remember(bookmark.iconPath, builtInIconRes) {
-        if (builtInIconRes != null) {
-            null
-        } else {
-            bookmark.iconPath?.takeIf { File(it).exists() }?.let { path ->
-                runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
-            }
-        }
-    }
-    val badgeColor = remember(bookmark.url, bookmark.title) {
-        when {
-            host.contains("google", ignoreCase = true) -> Color(0xFF4285F4)
-            host.contains("bilibili", ignoreCase = true) -> Color(0xFFFB7299)
-            host.contains("github", ignoreCase = true) -> Color(0xFF111827)
-            host.contains("bing", ignoreCase = true) -> Color(0xFF008373)
-            host.contains("baidu", ignoreCase = true) -> Color(0xFF2932E1)
-            else -> BrowserColors.TextPrimary
-        }
-    }
-    val badgeLetter = remember(bookmark.title, host) {
-        val raw = bookmark.title.trim().ifBlank { host }
-        raw.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
-    }
-
     val wobbleAngle = if (isEditMode) {
         val infiniteTransition = rememberInfiniteTransition(label = "bookmark_jiggle")
         val direction = if (index % 2 == 0) 1f else -1f
@@ -616,43 +573,15 @@ private fun BookmarkTile(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    builtInIconRes != null -> {
-                        Image(
-                            painter = painterResource(id = builtInIconRes),
-                            contentDescription = bookmark.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
-
-                    faviconBitmap != null -> {
-                        Image(
-                            bitmap = faviconBitmap,
-                            contentDescription = bookmark.title,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(badgeColor.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = badgeLetter,
-                                color = badgeColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
+                SiteFavicon(
+                    url = bookmark.url,
+                    title = bookmark.title,
+                    iconPath = bookmark.iconPath,
+                    iconSize = 31.dp,
+                    fallbackCircleSize = 28.dp,
+                    fallbackFontSize = 14.sp,
+                    contentDescription = bookmark.title,
+                )
             }
 
             if (isEditMode) {

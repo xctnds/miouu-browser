@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.sp
 object BrowserColors {
     val Background = Color(0xFFFFFFFF)
     val SurfaceMuted = Color(0xFFF7F8FA)
-    val SurfacePressed = Color(0xFFECEFF3)
     val TextPrimary = Color(0xFF111827)
     val TextSecondary = Color(0xFF6B7280)
     val TextDisabled = Color(0xFFD1D5DB)

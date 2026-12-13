@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft ambient drop shadow matching the original icon depth -->
+    <path android:pathData="M 54,29.5 A 28,28 0 1,1 54,85.5 A 28,28 0 1,1 54,29.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="57.5"
+                android:gradientRadius="28"
+                android:type="radial">
+                <item android:color="#221E3A6E" android:offset="0.58" />
+                <item android:color="#121E3A6E" android:offset="0.78" />
+                <item android:color="#051E3A6E" android:offset="0.91" />
+                <item android:color="#001E3A6E" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Main royal-blue planet sphere -->
+    <path android:pathData="M 54,29.5 A 24.5,24.5 0 1,1 54,78.5 A 24.5,24.5 0 1,1 54,29.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="74"
+                android:endY="75"
+                android:startX="42"
+                android:startY="43"
+                android:type="linear">
+                <item android:color="#235DF7" android:offset="0.0" />
+                <item android:color="#2B6BFF" android:offset="0.55" />
+                <item android:color="#2864FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front cyan-to-azure upper-left dome & tilted diagonal ring -->
+    <path android:pathData="M 31.93,64.64 A 24.5,24.5 0 0,1 63.87,31.57 A 34.4,11.4 -46 1,1 31.93,64.64 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="75"
+                android:endY="64"
+                android:startX="31"
+                android:startY="32"
+                android:type="linear">
+                <item android:color="#39C2EB" android:offset="0.0" />
+                <item android:color="#26B6F5" android:offset="0.46" />
+                <item android:color="#209AF2" android:offset="0.80" />
+                <item android:color="#248FEE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
