@@ -72,7 +72,7 @@ fun TraditionalBottomBar(
                     imageVector = BrowserIcons.ArrowBack,
                     contentDescription = "后退",
                     tint = if (canGoBack) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
 
@@ -86,7 +86,7 @@ fun TraditionalBottomBar(
                     imageVector = BrowserIcons.ArrowForward,
                     contentDescription = "前进",
                     tint = if (canGoForward) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
 
@@ -100,7 +100,7 @@ fun TraditionalBottomBar(
                     imageVector = BrowserIcons.Menu,
                     contentDescription = "菜单",
                     tint = BrowserColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
 
@@ -123,7 +123,7 @@ fun TraditionalBottomBar(
                     imageVector = if (isLoading) BrowserIcons.Close else BrowserIcons.Refresh,
                     contentDescription = if (isLoading) "停止加载" else "刷新",
                     tint = if (canRefresh) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }

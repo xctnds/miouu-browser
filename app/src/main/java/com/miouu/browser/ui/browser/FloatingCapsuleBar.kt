@@ -120,7 +120,7 @@ fun FloatingCapsuleBar(
                         imageVector = BrowserIcons.ArrowBack,
                         contentDescription = "后退",
                         tint = if (canGoBack) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
@@ -133,7 +133,7 @@ fun FloatingCapsuleBar(
                         imageVector = BrowserIcons.ArrowForward,
                         contentDescription = "前进",
                         tint = if (canGoForward) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
@@ -146,7 +146,7 @@ fun FloatingCapsuleBar(
                         imageVector = BrowserIcons.Menu,
                         contentDescription = "菜单",
                         tint = BrowserColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
@@ -167,7 +167,7 @@ fun FloatingCapsuleBar(
                         imageVector = if (isLoading) BrowserIcons.Close else BrowserIcons.Refresh,
                         contentDescription = if (isLoading) "停止加载" else "刷新",
                         tint = if (canRefresh) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -205,11 +205,11 @@ internal fun TabCountIcon(count: Int) {
     val label = if (count > 99) "99" else count.coerceAtLeast(1).toString()
     Box(
         modifier = Modifier
-            .size(16.dp)
+            .size(16.5.dp)
             .border(
-                width = 1.5.dp,
+                width = 1.7.dp,
                 color = BrowserColors.TextPrimary,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(4.5.dp),
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -217,9 +217,9 @@ internal fun TabCountIcon(count: Int) {
             text = label,
             color = BrowserColors.TextPrimary,
             style = TextStyle(
-                fontSize = if (label.length >= 2) 8.sp else 9.5.sp,
+                fontSize = if (label.length >= 2) 8.5.sp else 10.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = if (label.length >= 2) 8.sp else 10.sp,
+                lineHeight = if (label.length >= 2) 8.5.sp else 10.sp,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             ),
         )

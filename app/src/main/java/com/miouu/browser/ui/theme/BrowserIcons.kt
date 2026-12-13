@@ -53,21 +53,21 @@ object BrowserIcons {
 
     val ArrowBack: ImageVector by lazy {
         strokeIcon("ArrowBack") {
-            moveTo(19f, 12f)
-            lineTo(5f, 12f)
-            moveTo(11f, 6f)
-            lineTo(5f, 12f)
-            lineTo(11f, 18f)
+            moveTo(19.5f, 12f)
+            lineTo(4.5f, 12f)
+            moveTo(11f, 5.5f)
+            lineTo(4.5f, 12f)
+            lineTo(11f, 18.5f)
         }
     }
 
     val ArrowForward: ImageVector by lazy {
         strokeIcon("ArrowForward") {
-            moveTo(5f, 12f)
-            lineTo(19f, 12f)
-            moveTo(13f, 6f)
-            lineTo(19f, 12f)
-            lineTo(13f, 18f)
+            moveTo(4.5f, 12f)
+            lineTo(19.5f, 12f)
+            moveTo(13f, 5.5f)
+            lineTo(19.5f, 12f)
+            lineTo(13f, 18.5f)
         }
     }
 
@@ -82,31 +82,31 @@ object BrowserIcons {
 
     val Close: ImageVector by lazy {
         strokeIcon("Close") {
-            moveTo(6f, 6f)
-            lineTo(18f, 18f)
-            moveTo(18f, 6f)
-            lineTo(6f, 18f)
+            moveTo(5.5f, 5.5f)
+            lineTo(18.5f, 18.5f)
+            moveTo(18.5f, 5.5f)
+            lineTo(5.5f, 18.5f)
         }
     }
 
     val Menu: ImageVector by lazy {
         strokeIcon("Menu") {
-            moveTo(4f, 7f)
-            lineTo(20f, 7f)
+            moveTo(4f, 5.5f)
+            lineTo(20f, 5.5f)
             moveTo(4f, 12f)
             lineTo(20f, 12f)
-            moveTo(4f, 17f)
-            lineTo(20f, 17f)
+            moveTo(4f, 18.5f)
+            lineTo(20f, 18.5f)
         }
     }
 
     val Refresh: ImageVector by lazy {
         strokeIcon("Refresh") {
-            moveTo(20f, 12f)
-            arcTo(8f, 8f, 0f, true, true, 17.65f, 6.35f)
-            moveTo(20f, 4f)
-            lineTo(20f, 8.5f)
-            lineTo(15.5f, 8.5f)
+            moveTo(19.5f, 12f)
+            arcTo(7.5f, 7.5f, 0f, true, true, 17.3f, 6.7f)
+            moveTo(19.5f, 4.5f)
+            lineTo(19.5f, 8.7f)
+            lineTo(15.3f, 8.7f)
         }
     }
 
