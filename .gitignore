@@ -5,6 +5,7 @@
 *.aab
 *.dex
 app/release/
+release/
 
 # Java / Kotlin build artifacts
 *.class
@@ -17,28 +18,34 @@ build/
 .gradle/
 .gradle-cache/
 gradle-app.setting
-!gradle-wrapper.jar
-!gradle-wrapper.properties
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 
-# Local configuration & SDK paths (contains machine-specific paths)
+# Local configuration & SDK paths
 local.properties
+.android/
 
-# Signing / Keystore files (never commit private keys)
+# Signing, secrets & environment files (never commit private keys)
 *.jks
 *.keystore
 *.p12
 *.pem
 keystore.properties
+.env
+.env.*
+google-services.json
 
-# Android Studio / IntelliJ / Editor & Agent local files
+# Android Studio / IntelliJ / Editor & AI agent local files
 *.iml
 .idea/
 .vscode/
 .claude/
 .gemini/
+.cursor/
 captures/
 .externalNativeBuild/
 .cxx/
+.navigation/
 
 # Profiling, logs & temporary files
 *.hprof
@@ -46,8 +53,11 @@ captures/
 *.tmp
 *.bak
 *.orig
+*.swp
+*~
 
 # OS generated files
 .DS_Store
+._*
 Thumbs.db
 desktop.ini

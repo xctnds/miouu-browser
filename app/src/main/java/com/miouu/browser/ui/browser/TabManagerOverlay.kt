@@ -41,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.miouu.browser.ui.components.SiteFavicon
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.util.UrlUtils
@@ -81,8 +83,8 @@ fun TabManagerOverlay(
 ) {
     var selectedIncognito by remember { mutableStateOf(activeTabIsIncognito) }
 
-    val normalTabs = tabs.filter { !it.isIncognito }
-    val incognitoTabs = tabs.filter { it.isIncognito }
+    val normalTabs by remember(tabs) { derivedStateOf { tabs.filter { !it.isIncognito } } }
+    val incognitoTabs by remember(tabs) { derivedStateOf { tabs.filter { it.isIncognito } } }
     val displayedTabs = if (selectedIncognito) incognitoTabs else normalTabs
 
     val canCloseAllCurrentGroup = if (selectedIncognito) {
@@ -391,20 +393,23 @@ private fun TabPreviewCard(
     var isDragging by remember(tab.id) { mutableStateOf(false) }
     var isDismissed by remember(tab.id) { mutableStateOf(false) }
 
-    val dragProgress = (abs(offsetX.value) / (cardWidthPx * 1.15f)).coerceIn(0f, 1f)
+    val isElevated by remember(tab.id) {
+        derivedStateOf { isDragging || abs(offsetX.value) > 1f }
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isDragging || abs(offsetX.value) > 1f) 1f else 0f)
+            .zIndex(if (isElevated) 1f else 0f)
             .onSizeChanged { size ->
                 if (size.width > 0) {
                     cardWidthPx = size.width.toFloat()
                 }
             }
             .graphicsLayer {
-                translationX = offsetX.value
-                rotationZ = (offsetX.value / cardWidthPx).coerceIn(-1.5f, 1.5f) * 5.5f
+                val dx = offsetX.value
+                val dragProgress = (abs(dx) / (cardWidthPx * 1.15f)).coerceIn(0f, 1f)
+                translationX = dx
                 alpha = (1f - dragProgress * 0.85f).coerceIn(0.12f, 1f)
             }
             .draggable(
@@ -463,8 +468,12 @@ private fun TabPreviewCard(
             )
             .clip(RoundedCornerShape(18.dp))
             .clickable(
-                enabled = !isDismissed && abs(offsetX.value) < 6f,
-                onClick = onSelect,
+                enabled = !isDismissed && !isDragging,
+                onClick = {
+                    if (abs(offsetX.value) < 6f) {
+                        onSelect()
+                    }
+                },
             ),
         shape = RoundedCornerShape(18.dp),
         color = BrowserColors.Background,
@@ -573,7 +582,9 @@ private fun TabPreviewCard(
                         }
                     }
                 } else {
-                    val host = UrlUtils.extractDisplayHost(tab.url).ifBlank { tab.displayTitle }
+                    val host = remember(tab.url, tab.displayTitle) {
+                        UrlUtils.extractDisplayHost(tab.url).ifBlank { tab.displayTitle }
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),

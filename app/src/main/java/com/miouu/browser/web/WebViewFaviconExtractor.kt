@@ -20,7 +20,7 @@ private data class ExtractedFavicons(
  * addJavascriptInterface bridge (preserving Chromium WebView BFCache eligibility).
  */
 internal class WebViewFaviconExtractor(
-    private val context: Context,
+    context: Context,
     private val ioExecutor: ExecutorService,
     private val mainHandler: Handler,
     private val onIconSaved: (
@@ -32,6 +32,8 @@ internal class WebViewFaviconExtractor(
         requestEpoch: Int,
     ) -> Unit,
 ) {
+    private val appContext = context.applicationContext
+
     fun saveBitmapFavicon(
         tab: BrowserTab,
         entry: TabPageEntry,
@@ -39,13 +41,18 @@ internal class WebViewFaviconExtractor(
         bitmap: Bitmap,
         requestEpoch: Int,
     ) {
+        // 无痕标签不向磁盘落盘图标，避免留下域名哈希痕迹
+        if (tab.isIncognito) return
         val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
         val key = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { pageUrl }
         val bookmarkId = tab.sourceBookmarkId
         runCatching {
             ioExecutor.execute {
-                val savedPath = FaviconFetcher.saveBitmap(context, key, copy)
-                copy.recycle()
+                val savedPath = try {
+                    FaviconFetcher.saveBitmap(appContext, key, copy)
+                } finally {
+                    copy.recycle()
+                }
                 if (savedPath != null) {
                     mainHandler.post {
                         onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)
@@ -64,7 +71,7 @@ internal class WebViewFaviconExtractor(
         pageUrl: String,
         requestEpoch: Int,
     ) {
-        if (!UrlUtils.isHttpOrHttpsUrl(pageUrl)) return
+        if (tab.isIncognito || !UrlUtils.isHttpOrHttpsUrl(pageUrl)) return
         val userAgent = webView.settings.userAgentString
         val bookmarkId = tab.sourceBookmarkId
         webView.evaluateJavascript(FAVICON_EXTRACT_JS) { rawResult ->
@@ -75,19 +82,17 @@ internal class WebViewFaviconExtractor(
             runCatching {
                 ioExecutor.execute {
                     val savedPath = FaviconFetcher.fetchAndSaveBestIcon(
-                        context = context,
+                        context = appContext,
                         pageUrl = pageUrl,
                         candidateUrls = rasterUrls,
                         userAgent = userAgent,
+                        sendCookies = !tab.isIncognito,
                     )
                     val rasterQuality = FaviconFetcher.parseIconQuality(savedPath)
                     mainHandler.post {
                         if (savedPath != null) {
                             onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)
                         }
-                        // If no crisp raster icon was found and the site provides SVG favicon(s),
-                        // rasterize the SVG inside WebView's HTML5 Canvas (supports inline
-                        // data:image/svg+xml and same-origin .svg icons).
                         if ((savedPath == null || rasterQuality < 64) &&
                             svgUrls.isNotEmpty() &&
                             isEntryStillValid(tab, entry, webView, requestEpoch)
@@ -96,6 +101,7 @@ internal class WebViewFaviconExtractor(
                                 tab = tab,
                                 entry = entry,
                                 webView = webView,
+                                bookmarkId = bookmarkId,
                                 pageUrl = pageUrl,
                                 svgUrls = svgUrls,
                                 requestEpoch = requestEpoch,
@@ -111,6 +117,7 @@ internal class WebViewFaviconExtractor(
         tab: BrowserTab,
         entry: TabPageEntry,
         webView: WebView,
+        bookmarkId: String?,
         pageUrl: String,
         svgUrls: List<String>,
         requestEpoch: Int,
@@ -211,6 +218,7 @@ internal class WebViewFaviconExtractor(
             tab = tab,
             entry = entry,
             webView = webView,
+            bookmarkId = bookmarkId,
             pageUrl = pageUrl,
             requestEpoch = requestEpoch,
             attempt = 0,
@@ -221,6 +229,7 @@ internal class WebViewFaviconExtractor(
         tab: BrowserTab,
         entry: TabPageEntry,
         webView: WebView,
+        bookmarkId: String?,
         pageUrl: String,
         requestEpoch: Int,
         attempt: Int,
@@ -230,6 +239,7 @@ internal class WebViewFaviconExtractor(
             1 -> 500L
             else -> 800L
         }
+        val isLastAttempt = attempt >= 2
         webView.postDelayed({
             if (!isEntryStillValid(tab, entry, webView, requestEpoch)) {
                 return@postDelayed
@@ -238,7 +248,10 @@ internal class WebViewFaviconExtractor(
                 (function(){
                   var r = window.__miouuSvgFavicon;
                   if (!r || r.epoch !== $requestEpoch) return 'NONE';
-                  if (r.status === 'pending') return 'PENDING';
+                  if (r.status === 'pending') {
+                    if ($isLastAttempt) { try { delete window.__miouuSvgFavicon; } catch (e) {} }
+                    return 'PENDING';
+                  }
                   var out = r.status === 'done' && r.png ? r.png : 'FAILED';
                   try { delete window.__miouuSvgFavicon; } catch (e) {}
                   return out;
@@ -250,16 +263,15 @@ internal class WebViewFaviconExtractor(
                 }
                 val result = decodeJsString(rawResult)
                 when {
-                    result == "PENDING" && attempt < 2 -> {
-                        pollRenderedSvgFavicon(tab, entry, webView, pageUrl, requestEpoch, attempt + 1)
+                    result == "PENDING" && !isLastAttempt -> {
+                        pollRenderedSvgFavicon(tab, entry, webView, bookmarkId, pageUrl, requestEpoch, attempt + 1)
                     }
                     result != null &&
                         result.startsWith("data:image/png;base64,", ignoreCase = true) &&
                         result.length <= MAX_DATA_URL_LENGTH -> {
-                        val bookmarkId = tab.sourceBookmarkId
                         runCatching {
                             ioExecutor.execute {
-                                val savedPath = FaviconFetcher.saveDataUrlIcon(context, pageUrl, result)
+                                val savedPath = FaviconFetcher.saveDataUrlIcon(appContext, pageUrl, result)
                                 if (savedPath != null) {
                                     mainHandler.post {
                                         onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)

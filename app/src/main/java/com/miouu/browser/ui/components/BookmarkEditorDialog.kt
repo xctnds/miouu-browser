@@ -1,4 +1,4 @@
-package com.miouu.browser.ui.browser
+package com.miouu.browser.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,13 +26,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miouu.browser.ui.theme.BrowserColors
+import com.miouu.browser.util.UrlUtils
 
 @Composable
 fun BookmarkEditorDialog(
     dialogTitle: String,
     initialTitle: String = "",
     initialUrl: String = "",
-    confirmLabel: String = "保存",
     deleteLabel: String? = null,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -42,15 +42,18 @@ fun BookmarkEditorDialog(
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     var urlError by remember { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = BrowserColors.TextPrimary,
-        unfocusedBorderColor = BrowserColors.Border,
-        focusedContainerColor = BrowserColors.SurfaceMuted,
-        unfocusedContainerColor = BrowserColors.SurfaceMuted,
-        cursorColor = BrowserColors.TextPrimary,
-        focusedTextColor = BrowserColors.TextPrimary,
-        unfocusedTextColor = BrowserColors.TextPrimary,
-    )
+    val fieldColors = browserOutlinedFieldColors()
+
+    fun submit() {
+        val trimmedUrl = url.trim()
+        val normalized = UrlUtils.normalizeBookmarkUrl(trimmedUrl)
+        val hasValidHost = UrlUtils.extractDisplayHost(normalized).isNotBlank()
+        if (trimmedUrl.isEmpty() || !hasValidHost) {
+            urlError = true
+        } else {
+            onConfirm(title.trim(), trimmedUrl)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -97,6 +100,7 @@ fun BookmarkEditorDialog(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
@@ -105,21 +109,14 @@ fun BookmarkEditorDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    val trimmedUrl = url.trim()
-                    if (trimmedUrl.isEmpty()) {
-                        urlError = true
-                    } else {
-                        onConfirm(title.trim(), trimmedUrl)
-                    }
-                },
+                onClick = { submit() },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BrowserColors.TextPrimary,
                     contentColor = BrowserColors.Background,
                 ),
             ) {
-                Text(confirmLabel, fontSize = 14.sp)
+                Text("保存", fontSize = 14.sp)
             }
         },
         dismissButton = {

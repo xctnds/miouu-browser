@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <cloud-backup />
+    <cloud-backup>
+        <!-- 排除含同步令牌的本地配置及绑定本机路径的下载记录 -->
+        <exclude domain="sharedpref" path="minimal_browser_prefs.xml" />
+        <exclude domain="sharedpref" path="miouu_browser_downloads.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="miouu_browser_downloads.xml" />
+    </device-transfer>
 </data-extraction-rules>

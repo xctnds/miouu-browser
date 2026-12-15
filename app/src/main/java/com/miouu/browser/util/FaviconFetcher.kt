@@ -13,23 +13,30 @@ import android.util.Base64
 import android.webkit.CookieManager
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withClip
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 object FaviconFetcher {
 
     private const val DIR_NAME = "favicons"
     private const val ICON_VERSION = "v2"
     private const val OUTPUT_CANVAS_PX = 128
+    private const val MAX_DECODE_DIMENSION_PX = 512
+    private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
     private const val CONNECT_TIMEOUT_MS = 5000
     private const val READ_TIMEOUT_MS = 5000
     private const val MAX_CANDIDATES_TO_TRY = 6
+    private const val MAX_REDIRECTS = 5
     private const val HIGH_RES_ENOUGH_PX = 96
 
     private val QUALITY_REGEX = Regex("_${ICON_VERSION}_s(\\d+)_")
+    private val fileSequence = AtomicLong(0L)
 
     fun parseIconQuality(iconPath: String?): Int {
         if (iconPath.isNullOrBlank()) return 0
@@ -43,7 +50,7 @@ object FaviconFetcher {
         if (existingPath == newPath) return false
         val existingQuality = parseIconQuality(existingPath)
         val newQuality = parseIconQuality(newPath)
-        // Always upgrade legacy v1 icons (quality == 0); never downgrade a sharper v2 icon
+        // 总是升级旧版 v1 图标（quality == 0）；绝不将高清 v2 图标降级
         return existingQuality == 0 || newQuality >= existingQuality
     }
 
@@ -53,13 +60,12 @@ object FaviconFetcher {
     }
 
     /**
-     * Scans the local favicon cache directory once and maps each host hash prefix
-     * to the sharpest (and newest) cached icon file path.
+     * 扫描本地图标缓存目录，建立 host hash 到最高清/最新缓存图标路径的索引。
      */
     fun buildCachedIconIndex(context: Context): Map<String, String> {
         val dir = File(context.applicationContext.filesDir, DIR_NAME)
         val files = dir.listFiles { file ->
-            file.isFile && file.name.endsWith(".png", ignoreCase = true)
+            file.isFile && file.length() > 0L && file.name.endsWith(".png", ignoreCase = true)
         } ?: return emptyMap()
 
         val bestByHash = HashMap<String, File>(files.size)
@@ -78,7 +84,7 @@ object FaviconFetcher {
         if (iconIndex.isEmpty()) return null
         val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { return null }
         val path = iconIndex[sha256(baseHost)] ?: return null
-        return path.takeIf { File(it).exists() }
+        return path.takeIf { File(it).let { f -> f.exists() && f.length() > 0L } }
     }
 
     fun findCachedIconPath(context: Context, pageUrl: String): String? {
@@ -90,6 +96,7 @@ object FaviconFetcher {
         val exactName = "$hash.png"
         val candidates = dir.listFiles { file ->
             file.isFile &&
+                file.length() > 0L &&
                 file.name.endsWith(".png", ignoreCase = true) &&
                 (file.name.startsWith(prefix) || file.name == exactName)
         } ?: return null
@@ -128,21 +135,30 @@ object FaviconFetcher {
             val dir = File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
             val hash = sha256(key)
             val sourceQuality = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
-            val newFile = File(
-                dir,
-                "${hash}_${ICON_VERSION}_s${sourceQuality}_${System.currentTimeMillis()}.png",
-            )
+            val uniqueSuffix = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}"
+            val targetFile = File(dir, "${hash}_${ICON_VERSION}_s${sourceQuality}_${uniqueSuffix}.png")
+            val tempFile = File(dir, ".tmp_${targetFile.name}")
             val normalized = normalizeIconBitmap(bitmap)
             try {
-                FileOutputStream(newFile).use { out ->
-                    normalized.compress(Bitmap.CompressFormat.PNG, 100, out)
+                FileOutputStream(tempFile).use { out ->
+                    check(normalized.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        "PNG compress failed"
+                    }
+                    out.fd.sync()
                 }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+            } catch (e: Throwable) {
+                tempFile.delete()
+                targetFile.delete()
+                throw e
             } finally {
                 normalized.recycle()
             }
-            // Never delete older icon files here: BrowserStorage owns cleanup only after
-            // persisting the new path, preventing icon loss when a page is aborted mid-load.
-            newFile.absolutePath
+            // 不在此处删除旧图标，由 BrowserStorage 在持久化新路径后统一清理
+            targetFile.absolutePath
         }.getOrNull()
     }
 
@@ -151,6 +167,7 @@ object FaviconFetcher {
         pageUrl: String,
         candidateUrls: List<String>,
         userAgent: String? = null,
+        sendCookies: Boolean = true,
     ): String? {
         val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { pageUrl }
         val resolvedCandidates = buildList {
@@ -171,10 +188,11 @@ object FaviconFetcher {
 
         try {
             for (iconUrl in resolvedCandidates) {
+                if (Thread.currentThread().isInterrupted) break
                 val bitmap = if (iconUrl.startsWith("data:", ignoreCase = true)) {
                     decodeDataUriBitmap(iconUrl)
                 } else {
-                    downloadBitmap(iconUrl, pageUrl, userAgent)
+                    downloadBitmap(iconUrl, pageUrl, userAgent, sendCookies)
                 } ?: continue
                 val minSide = minOf(bitmap.width, bitmap.height)
                 val maxSide = maxOf(bitmap.width, bitmap.height)
@@ -213,18 +231,33 @@ object FaviconFetcher {
         if (base64Payload.isEmpty() || base64Payload.length > 700_000) return null
         return runCatching {
             val bytes = Base64.decode(base64Payload, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.takeIf {
-                it.width >= 16 && it.height >= 16
-            }
+            decodeBoundedBitmap(bytes)
         }.getOrNull()
     }
 
+    private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW < 16 || rawH < 16) return null
+
+        var sampleSize = 1
+        while (rawW / sampleSize > MAX_DECODE_DIMENSION_PX || rawH / sampleSize > MAX_DECODE_DIMENSION_PX) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.takeIf {
+            it.width >= 16 && it.height >= 16
+        }
+    }
+
     /**
-     * Normalizes favicons onto a uniform 128x128 transparent canvas:
-     * 1. Trims excess outer transparent padding so sparse logos don't look tiny.
-     * 2. Detects opaque full-bleed squares (e.g. apple-touch-icons) and gives them
-     *    slightly smaller optical bounds + rounded corners so they match circular/shaped logos.
-     * 3. Caps upscaling of very small legacy icons (16px-32px) to prevent blurry stretching.
+     * 将网站图标视觉归一化到统一的 128x128 透明画布：
+     * 1. 裁去外围多余透明留白；
+     * 2. 识别满出血矩形图标（如 apple-touch-icon）并自动圆角与轻微缩小，使其与异形/圆形图标视觉等大；
+     * 3. 限制超小旧图标（16px-32px）放大倍数避免糊边。
      */
     private fun normalizeIconBitmap(raw: Bitmap): Bitmap {
         val argb = if (raw.config == Bitmap.Config.ARGB_8888) {
@@ -245,7 +278,7 @@ object FaviconFetcher {
         for (y in 0 until height) {
             val rowOffset = y * width
             for (x in 0 until width) {
-                if (Color.alpha(pixels[rowOffset + x]) > 16) {
+                if (Color.alpha(pixels[rowOffset + x]) > 20) {
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
                     if (y < minY) minY = y
@@ -281,7 +314,6 @@ object FaviconFetcher {
 
         val isFullBleedSquare = opaqueCorners >= 3 && aspect in 0.85f..1.18f
 
-        // Optical target box: full-bleed squares need ~80% box to match circular/shaped ~88% icons
         val maxContentDim = maxOf(contentW, contentH).toFloat()
         val baseTarget = if (isFullBleedSquare) OUTPUT_CANVAS_PX * 0.80f else OUTPUT_CANVAS_PX * 0.88f
         val targetBox = if (maxContentDim < 40f) {
@@ -331,38 +363,75 @@ object FaviconFetcher {
         }.getOrNull()
     }
 
-    private fun downloadBitmap(iconUrl: String, pageUrl: String, userAgent: String?): Bitmap? {
-        var connection: HttpURLConnection? = null
-        return runCatching {
-            val conn = (URL(iconUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
+    private fun downloadBitmap(
+        iconUrl: String,
+        pageUrl: String,
+        userAgent: String?,
+        sendCookies: Boolean,
+    ): Bitmap? {
+        var currentUrl = iconUrl
+        for (redirect in 0..MAX_REDIRECTS) {
+            if (Thread.currentThread().isInterrupted) return null
+            var connection: HttpURLConnection? = null
+            try {
+                val conn = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return null
+                connection = conn
+                conn.connectTimeout = CONNECT_TIMEOUT_MS
+                conn.readTimeout = READ_TIMEOUT_MS
+                conn.instanceFollowRedirects = false
                 if (!userAgent.isNullOrBlank()) {
-                    setRequestProperty("User-Agent", userAgent)
+                    conn.setRequestProperty("User-Agent", userAgent)
                 }
                 if (UrlUtils.isHttpOrHttpsUrl(pageUrl)) {
-                    setRequestProperty("Referer", pageUrl)
+                    conn.setRequestProperty("Referer", pageUrl)
                 }
-                val cookies = runCatching { CookieManager.getInstance().getCookie(iconUrl) }.getOrNull()
-                if (!cookies.isNullOrBlank()) {
-                    setRequestProperty("Cookie", cookies)
+                if (sendCookies) {
+                    val cookies = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
+                    if (!cookies.isNullOrBlank()) {
+                        conn.setRequestProperty("Cookie", cookies)
+                    }
                 }
-            }
-            connection = conn
-            if (conn.responseCode !in 200..299) return null
-            val contentType = conn.contentType.orEmpty().lowercase()
-            if (contentType.contains("svg") || contentType.contains("html") || contentType.contains("xml")) {
+                val status = conn.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (location.isEmpty() || redirect == MAX_REDIRECTS) return null
+                    val nextUrl = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+                        ?: return null
+                    if (!UrlUtils.isHttpOrHttpsUrl(nextUrl)) return null
+                    currentUrl = nextUrl
+                    continue
+                }
+                if (status !in 200..299) return null
+                val contentType = conn.contentType.orEmpty().lowercase()
+                if (contentType.contains("svg") || contentType.contains("html") || contentType.contains("xml")) {
+                    return null
+                }
+                val contentLength = conn.contentLengthLong
+                if (contentLength > MAX_DOWNLOAD_BYTES) return null
+                val bytes = conn.inputStream.use { readLimitedBytes(it) } ?: return null
+                return decodeBoundedBitmap(bytes)
+            } catch (_: Throwable) {
                 return null
+            } finally {
+                connection?.disconnect()
             }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return null
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.takeIf {
-                it.width >= 16 && it.height >= 16
-            }
-        }.getOrNull().also {
-            connection?.disconnect()
         }
+        return null
+    }
+
+    private fun readLimitedBytes(input: InputStream): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            if (Thread.currentThread().isInterrupted) return null
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > MAX_DOWNLOAD_BYTES) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     private fun sha256(input: String): String {

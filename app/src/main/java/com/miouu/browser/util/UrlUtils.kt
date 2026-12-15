@@ -6,27 +6,65 @@ import com.miouu.browser.model.SearchEngine
 
 object UrlUtils {
 
+    private data class ParsedHttpAuthority(
+        val scheme: String,
+        val host: String,
+        val port: Int,
+    )
+
     private val SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")
     private val LOCALHOST_OR_IP_REGEX = Regex(
-        "^(localhost|\\d{1,3}(\\.\\d{1,3}){3})(:\\d{1,5})?(/.*)?$",
-        RegexOption.IGNORE_CASE
+        "^(localhost|\\d{1,3}(\\.\\d{1,3}){3}|\\[[0-9a-fA-F:]+])(:\\d{1,5})?(/.*)?$",
+        RegexOption.IGNORE_CASE,
     )
     private val DOMAIN_LIKE_REGEX = Regex(
-        "^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+(:\\d{1,5})?(/.*)?$"
+        "^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+(:\\d{1,5})?(/.*)?$",
+    )
+    private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val LOCAL_SUFFIXES = listOf(
+        ".local",
+        ".lan",
+        ".home",
+        ".internal",
+        ".localhost",
+        ".localdomain",
+        ".home.arpa",
+    )
+    private val ROUTER_ADMIN_DOMAINS = setOf(
+        "miwifi.com",
+        "router.miwifi.com",
+        "www.miwifi.com",
+        "tplogin.cn",
+        "melogin.cn",
+        "falogin.cn",
+        "mwlogin.cn",
+        "tendawifi.com",
+        "routerlogin.net",
+        "routerlogin.com",
+        "router.asus.com",
+        "asusrouter.com",
+        "tplinkwifi.net",
+        "tplinklogin.net",
+        "hiwifi.com",
+        "phicomm.me",
+        "homerouter.cpe",
+        "linksyssmartwifi.com",
+        "myrepeater.net",
+        "re.jcg.cn",
     )
 
     /**
      * Resolves raw user input from the search/address bar into a navigable URL.
-     * - Full URLs with scheme (http/https) are loaded directly.
-     * - Domain-like strings, localhost, or IP addresses get https:// prepended.
+     * - Full URLs with scheme (http/https/about/file) are loaded directly.
+     * - Localhost, IP addresses, .local/.lan and common router admin domains get http:// prepended.
+     * - Other domain-like strings get https:// prepended.
      * - Plain search keywords are queried via the selected search engine.
      */
     fun resolveInputToUrl(rawInput: String, searchEngine: SearchEngine): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return ""
 
-        if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true) ||
+        if (isHttpOrHttpsUrl(trimmed) ||
             trimmed.startsWith("about:", ignoreCase = true) ||
             trimmed.startsWith("file://", ignoreCase = true)
         ) {
@@ -38,7 +76,8 @@ object UrlUtils {
                 return "http://$trimmed"
             }
             if (DOMAIN_LIKE_REGEX.matches(trimmed) || Patterns.WEB_URL.matcher(trimmed).matches()) {
-                return "https://$trimmed"
+                val candidateHttp = "http://$trimmed"
+                return if (isLocalNetworkUrl(candidateHttp)) candidateHttp else "https://$trimmed"
             }
         }
 
@@ -46,16 +85,63 @@ object UrlUtils {
     }
 
     /**
-     * Normalizes a bookmark URL by automatically prepending https:// if no scheme is present.
+     * Returns true when the URL points to a LAN/router/loopback host that requires
+     * Android 17's `ACCESS_LOCAL_NETWORK` permission.
+     */
+    fun isLocalNetworkUrl(rawUrl: String): Boolean {
+        val host = parseHttpAuthority(rawUrl)?.host ?: return false
+        if (host == "localhost" || host == "::1" || host == "[::1]") return true
+        if (LOCAL_SUFFIXES.any { host.endsWith(it) }) return true
+        if (host in ROUTER_ADMIN_DOMAINS) return true
+        if (!host.contains('.') && !host.contains(':')) return true
+
+        if (isLocalIpv4(host)) return true
+
+        val unbracketed = host.removePrefix("[").removeSuffix("]")
+        if (unbracketed.contains(':')) {
+            val lower = unbracketed.lowercase()
+            if (lower == "::1" || lower == "0:0:0:0:0:0:0:1") return true
+            if (lower.startsWith("::ffff:")) {
+                val mappedIpv4 = lower.removePrefix("::ffff:")
+                if (isLocalIpv4(mappedIpv4)) return true
+            }
+            return lower.startsWith("fe8") ||
+                lower.startsWith("fe9") ||
+                lower.startsWith("fea") ||
+                lower.startsWith("feb") ||
+                lower.startsWith("fc") ||
+                lower.startsWith("fd")
+        }
+
+        return false
+    }
+
+    private fun isLocalIpv4(host: String): Boolean {
+        val ipv4Match = IPV4_REGEX.matchEntire(host) ?: return false
+        val a = ipv4Match.groupValues[1].toIntOrNull() ?: return false
+        val b = ipv4Match.groupValues[2].toIntOrNull() ?: return false
+        val c = ipv4Match.groupValues[3].toIntOrNull() ?: return false
+        val d = ipv4Match.groupValues[4].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return a == 0 ||
+            a == 10 ||
+            a == 127 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
+    }
+
+    /**
+     * Normalizes a bookmark URL by prepending http:// for local/LAN addresses or https:// otherwise.
      */
     fun normalizeBookmarkUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
-        return if (SCHEME_REGEX.matches(trimmed)) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
+        if (SCHEME_REGEX.matches(trimmed)) return trimmed
+        if (LOCALHOST_OR_IP_REGEX.matches(trimmed)) return "http://$trimmed"
+        val candidateHttp = "http://$trimmed"
+        return if (isLocalNetworkUrl(candidateHttp)) candidateHttp else "https://$trimmed"
     }
 
     /**
@@ -65,7 +151,11 @@ object UrlUtils {
         if (url.isBlank()) return ""
         return runCatching {
             val host = Uri.parse(url).host.orEmpty()
-            host.removePrefix("www.")
+            if (host.startsWith("www.", ignoreCase = true)) {
+                host.substring(4)
+            } else {
+                host
+            }
         }.getOrDefault("")
     }
 
@@ -86,26 +176,43 @@ object UrlUtils {
         }.getOrDefault("")
     }
 
-    fun isSamePageOrHost(urlA: String, urlB: String): Boolean {
+    /**
+     * 页面级匹配：比较规范化主机、路径与查询参数（忽略末尾 `/` 与 `#fragment`），
+     * 用于判断当前页面是否已收藏以及书签去重，避免同路径不同 query 的页面误判为同一页。
+     */
+    fun isSamePage(urlA: String, urlB: String): Boolean {
         if (urlA.isBlank() || urlB.isBlank()) return false
-        if (urlA.trimEnd('/').equals(urlB.trimEnd('/'), ignoreCase = true)) return true
-        val uriA = runCatching { Uri.parse(urlA) }.getOrNull() ?: return false
-        val uriB = runCatching { Uri.parse(urlB) }.getOrNull() ?: return false
-        val hostA = extractNormalizedHost(urlA)
-        val hostB = extractNormalizedHost(urlB)
+        val strippedA = stripFragment(urlA.trim()).trimEnd('/')
+        val strippedB = stripFragment(urlB.trim()).trimEnd('/')
+        if (strippedA.equals(strippedB, ignoreCase = true)) return true
+        val uriA = runCatching { Uri.parse(strippedA) }.getOrNull() ?: return false
+        val uriB = runCatching { Uri.parse(strippedB) }.getOrNull() ?: return false
+        val hostA = extractNormalizedHost(strippedA)
+        val hostB = extractNormalizedHost(strippedB)
         if (hostA.isBlank() || hostA != hostB) return false
         val pathA = uriA.path.orEmpty().trimEnd('/')
         val pathB = uriB.path.orEmpty().trimEnd('/')
-        return pathA == pathB
+        if (pathA != pathB) return false
+        return uriA.encodedQuery.orEmpty() == uriB.encodedQuery.orEmpty()
+    }
+
+    /**
+     * 站点级匹配：仅比较规范化主机名（用于更新同站点书签/历史记录的网站图标）。
+     */
+    fun isSameNormalizedHost(urlA: String, urlB: String): Boolean {
+        val hostA = extractNormalizedHost(urlA)
+        val hostB = extractNormalizedHost(urlB)
+        return hostA.isNotBlank() && hostA == hostB
     }
 
     fun isWebUrl(url: String): Boolean {
-        val lower = url.lowercase()
+        val lower = url.trim().lowercase()
         return lower.startsWith("http://") ||
             lower.startsWith("https://") ||
             lower.startsWith("about:") ||
             lower.startsWith("data:") ||
-            lower.startsWith("blob:")
+            lower.startsWith("blob:") ||
+            lower.startsWith("file://")
     }
 
     fun isHttpOrHttpsUrl(url: String): Boolean {
@@ -126,12 +233,12 @@ object UrlUtils {
     }
 
     fun isSameOrigin(urlA: String, urlB: String): Boolean {
-        val originA = extractOriginKey(urlA) ?: return false
-        val originB = extractOriginKey(urlB) ?: return false
-        return originA == originB
+        val parsedA = parseHttpAuthority(urlA) ?: return false
+        val parsedB = parseHttpAuthority(urlB) ?: return false
+        return parsedA == parsedB
     }
 
-    private fun extractOriginKey(rawUrl: String): String? {
+    private fun parseHttpAuthority(rawUrl: String): ParsedHttpAuthority? {
         val trimmed = rawUrl.trim()
         if (!isHttpOrHttpsUrl(trimmed)) return null
         val schemeEnd = trimmed.indexOf("://")
@@ -141,8 +248,7 @@ object UrlUtils {
         val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let {
             if (it >= 0) it else afterScheme.length
         }
-        val rawAuthority = afterScheme.substring(0, authorityEnd)
-        val authority = rawAuthority.substringAfterLast('@').trim()
+        val authority = afterScheme.substring(0, authorityEnd).substringAfterLast('@').trim()
         if (authority.isEmpty()) return null
 
         val defaultPort = if (scheme == "https") 443 else 80
@@ -152,21 +258,24 @@ object UrlUtils {
             val ipv6Host = authority.substring(0, closeBracket + 1).lowercase()
             val remainder = authority.substring(closeBracket + 1)
             val parsedPort = if (remainder.startsWith(":")) {
-                remainder.substring(1).toIntOrNull() ?: return null
-            } else {
+                remainder.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            } else if (remainder.isEmpty()) {
                 defaultPort
+            } else {
+                return null
             }
             ipv6Host to parsedPort
         } else {
             val colonIndex = authority.lastIndexOf(':')
             if (colonIndex > 0) {
-                val parsedPort = authority.substring(colonIndex + 1).toIntOrNull() ?: return null
+                val parsedPort = authority.substring(colonIndex + 1).toIntOrNull()
+                    ?.takeIf { it in 1..65535 } ?: return null
                 authority.substring(0, colonIndex).lowercase() to parsedPort
             } else {
                 authority.lowercase() to defaultPort
             }
         }
         if (host.isEmpty()) return null
-        return "$scheme://$host:$port"
+        return ParsedHttpAuthority(scheme = scheme, host = host, port = port)
     }
 }

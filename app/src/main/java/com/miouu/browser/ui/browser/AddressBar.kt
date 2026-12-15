@@ -34,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
@@ -51,8 +50,6 @@ import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.ui.theme.BrowserTheme
 
-private val StarActiveColor = Color(0xFFF59E0B)
-
 @Composable
 fun AddressBar(
     displayTitle: String,
@@ -61,20 +58,21 @@ fun AddressBar(
     isLoading: Boolean,
     isIncognito: Boolean,
     isDesktopMode: Boolean,
-    isBookmarked: Boolean,
     isEditing: Boolean,
     onStartEditing: () -> Unit,
     onStopEditing: () -> Unit,
-    onToggleBookmark: () -> Unit,
+    onRefreshClick: () -> Unit,
     onSubmit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var editValue by remember { mutableStateOf(TextFieldValue("")) }
+    var wasEditing by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
+            wasEditing = true
             if (editValue.text != currentUrl) {
                 editValue = TextFieldValue(
                     text = currentUrl,
@@ -83,15 +81,27 @@ fun AddressBar(
             }
             focusRequester.requestFocus()
             keyboardController?.show()
-        } else {
+        } else if (wasEditing) {
+            wasEditing = false
             keyboardController?.hide()
         }
     }
 
+    val targetProgress = if (isLoading && progress in 1..99) {
+        (progress.coerceIn(1, 99)) / 100f
+    } else {
+        0f
+    }
     val animatedProgress by animateFloatAsState(
-        targetValue = (progress.coerceIn(0, 100)) / 100f,
+        targetValue = targetProgress,
         label = "page_progress",
     )
+
+    fun submitInput() {
+        val input = editValue.text.trim()
+        onStopEditing()
+        if (input.isNotEmpty()) onSubmit(input)
+    }
 
     Column(
         modifier = modifier
@@ -151,21 +161,9 @@ fun AddressBar(
                                     imeAction = ImeAction.Go,
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onGo = {
-                                        val input = editValue.text.trim()
-                                        onStopEditing()
-                                        if (input.isNotEmpty()) onSubmit(input)
-                                    },
-                                    onSearch = {
-                                        val input = editValue.text.trim()
-                                        onStopEditing()
-                                        if (input.isNotEmpty()) onSubmit(input)
-                                    },
-                                    onDone = {
-                                        val input = editValue.text.trim()
-                                        onStopEditing()
-                                        if (input.isNotEmpty()) onSubmit(input)
-                                    },
+                                    onGo = { submitInput() },
+                                    onSearch = { submitInput() },
+                                    onDone = { submitInput() },
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -244,13 +242,13 @@ fun AddressBar(
                         }
 
                         IconButton(
-                            onClick = onToggleBookmark,
+                            onClick = onRefreshClick,
                             modifier = Modifier.size(32.dp),
                         ) {
                             Icon(
-                                imageVector = if (isBookmarked) BrowserIcons.StarFilled else BrowserIcons.StarOutline,
-                                contentDescription = if (isBookmarked) "已收藏" else "快捷添加书签",
-                                tint = if (isBookmarked) StarActiveColor else BrowserColors.TextSecondary,
+                                imageVector = if (isLoading) BrowserIcons.Close else BrowserIcons.Refresh,
+                                contentDescription = if (isLoading) "停止加载" else "刷新",
+                                tint = BrowserColors.TextSecondary,
                                 modifier = Modifier.size(17.dp),
                             )
                         }
@@ -314,11 +312,10 @@ private fun AddressBarPreview() {
             isLoading = true,
             isIncognito = false,
             isDesktopMode = false,
-            isBookmarked = true,
             isEditing = false,
             onStartEditing = {},
             onStopEditing = {},
-            onToggleBookmark = {},
+            onRefreshClick = {},
             onSubmit = {},
         )
     }

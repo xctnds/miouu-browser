@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,8 +79,8 @@ import androidx.compose.ui.unit.sp
 import com.miouu.browser.R
 import com.miouu.browser.model.Bookmark
 import com.miouu.browser.model.SearchEngine
-import com.miouu.browser.ui.browser.BookmarkEditorDialog
-import com.miouu.browser.ui.browser.SiteFavicon
+import com.miouu.browser.ui.components.BookmarkEditorDialog
+import com.miouu.browser.ui.components.SiteFavicon
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.ui.theme.BrowserTheme
@@ -522,10 +523,10 @@ private fun BookmarkTile(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    val wobbleAngle = if (isEditMode) {
+    val wobbleAngleState: State<Float>? = if (isEditMode) {
         val infiniteTransition = rememberInfiniteTransition(label = "bookmark_jiggle")
         val direction = if (index % 2 == 0) 1f else -1f
-        val angle by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = -2.3f * direction,
             targetValue = 2.3f * direction,
             animationSpec = infiniteRepeatable(
@@ -534,9 +535,8 @@ private fun BookmarkTile(
             ),
             label = "bookmark_rotation",
         )
-        angle
     } else {
-        0f
+        null
     }
 
     Column(
@@ -548,7 +548,7 @@ private fun BookmarkTile(
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .graphicsLayer { rotationZ = wobbleAngle },
+                .graphicsLayer { rotationZ = wobbleAngleState?.value ?: 0f },
             contentAlignment = Alignment.Center,
         ) {
             Box(

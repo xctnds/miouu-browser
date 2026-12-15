@@ -1,4 +1,4 @@
-package com.miouu.browser.ui.browser
+package com.miouu.browser.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,13 +41,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miouu.browser.model.HistoryItem
+import com.miouu.browser.ui.components.BrowserConfirmDialog
+import com.miouu.browser.ui.components.BrowserSubScreenTopBar
+import com.miouu.browser.ui.components.SiteFavicon
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
+import com.miouu.browser.util.FormatUtils
 import com.miouu.browser.util.UrlUtils
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun HistoryScreen(
@@ -68,42 +67,22 @@ fun HistoryScreen(
             .background(BrowserColors.Background)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = BrowserIcons.ArrowBack,
-                    contentDescription = "返回",
-                    tint = BrowserColors.TextPrimary,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "历史记录",
-                    color = BrowserColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            if (history.isNotEmpty()) {
-                TextButton(onClick = { showClearConfirm = true }) {
-                    Text(
-                        text = "清空",
-                        color = BrowserColors.Danger,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+        BrowserSubScreenTopBar(
+            title = "历史记录",
+            onBack = onDismiss,
+            trailingActions = {
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = { showClearConfirm = true }) {
+                        Text(
+                            text = "清空",
+                            color = BrowserColors.Danger,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
-            }
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
+            },
+        )
 
         if (history.isEmpty()) {
             Box(
@@ -132,7 +111,7 @@ fun HistoryScreen(
                         )
                     }
                     Text(
-                        text = "暂无浏览历史",
+                        text = "暂无历史记录",
                         color = BrowserColors.TextSecondary,
                         fontSize = 14.sp,
                     )
@@ -140,22 +119,19 @@ fun HistoryScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    top = 8.dp,
-                    bottom = 8.dp + navBarBottom,
-                ),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp + navBarBottom),
             ) {
                 items(history, key = { it.id }) { item ->
                     HistoryItemRow(
                         item = item,
-                        onClick = {
-                            onOpenUrl(item.url)
-                            onDismiss()
-                        },
+                        onClick = { onOpenUrl(item.url) },
                         onDelete = { onDeleteItem(item) },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = BrowserColors.Border,
+                        modifier = Modifier.padding(start = 64.dp, end = 18.dp),
                     )
                 }
             }
@@ -163,44 +139,16 @@ fun HistoryScreen(
     }
 
     if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            containerColor = BrowserColors.Background,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = "清除历史记录",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BrowserColors.TextPrimary,
-                )
+        BrowserConfirmDialog(
+            title = "清除历史记录",
+            message = "确定要清除全部浏览历史记录吗？",
+            confirmText = "清除",
+            isDestructive = true,
+            onConfirm = {
+                showClearConfirm = false
+                onClearAll()
             },
-            text = {
-                Text(
-                    text = "确定要清除全部浏览历史记录吗？",
-                    fontSize = 14.sp,
-                    color = BrowserColors.TextSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirm = false
-                        onClearAll()
-                    }
-                ) {
-                    Text(
-                        text = "清除",
-                        color = BrowserColors.Danger,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text(text = "取消", color = BrowserColors.TextSecondary)
-                }
-            },
+            onDismiss = { showClearConfirm = false },
         )
     }
 }
@@ -212,7 +160,13 @@ private fun HistoryItemRow(
     onDelete: () -> Unit,
 ) {
     val host = remember(item.url) { UrlUtils.extractDisplayHost(item.url).ifBlank { item.url } }
-    val timeText = remember(item.visitedAt) { formatHistoryTime(item.visitedAt) }
+    val timeText = remember(item.visitedAt) {
+        FormatUtils.formatRelativeTime(
+            timestampMillis = item.visitedAt,
+            prefixToday = true,
+            includeTimeForSameYear = true,
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -282,28 +236,6 @@ private fun HistoryItemRow(
                 tint = BrowserColors.TextSecondary,
                 modifier = Modifier.size(16.dp),
             )
-        }
-    }
-}
-
-private fun formatHistoryTime(timestamp: Long): String {
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = timestamp }
-    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
-    val dayDiff = now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR)
-
-    return when {
-        sameYear && dayDiff == 0 -> {
-            SimpleDateFormat("今天 HH:mm", Locale.getDefault()).format(Date(timestamp))
-        }
-        sameYear && dayDiff == 1 -> {
-            SimpleDateFormat("昨天 HH:mm", Locale.getDefault()).format(Date(timestamp))
-        }
-        sameYear -> {
-            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
-        }
-        else -> {
-            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(timestamp))
         }
     }
 }

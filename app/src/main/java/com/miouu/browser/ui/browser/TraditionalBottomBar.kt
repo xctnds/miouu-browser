@@ -35,14 +35,12 @@ import com.miouu.browser.ui.theme.BrowserTheme
 fun TraditionalBottomBar(
     canGoBack: Boolean,
     canGoForward: Boolean,
-    canRefresh: Boolean,
-    isLoading: Boolean,
     tabCount: Int,
     onBackClick: () -> Unit,
     onForwardClick: () -> Unit,
-    onMenuClick: () -> Unit,
+    onNewTabClick: () -> Unit,
     onTabsClick: () -> Unit,
-    onRefreshClick: () -> Unit,
+    onMenuClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -92,6 +90,29 @@ fun TraditionalBottomBar(
 
             TraditionalBarIconButton(
                 enabled = true,
+                contentDescription = "新增标签页",
+                onClick = onNewTabClick,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = BrowserIcons.Add,
+                    contentDescription = "新增标签页",
+                    tint = BrowserColors.TextPrimary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            TraditionalBarIconButton(
+                enabled = true,
+                contentDescription = "标签页管理",
+                onClick = onTabsClick,
+                modifier = Modifier.weight(1f),
+            ) {
+                TabCountIcon(count = tabCount)
+            }
+
+            TraditionalBarIconButton(
+                enabled = true,
                 contentDescription = "菜单",
                 onClick = onMenuClick,
                 modifier = Modifier.weight(1f),
@@ -100,29 +121,6 @@ fun TraditionalBottomBar(
                     imageVector = BrowserIcons.Menu,
                     contentDescription = "菜单",
                     tint = BrowserColors.TextPrimary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-
-            TraditionalBarIconButton(
-                enabled = true,
-                contentDescription = "页面管理器",
-                onClick = onTabsClick,
-                modifier = Modifier.weight(1f),
-            ) {
-                TabCountIcon(count = tabCount)
-            }
-
-            TraditionalBarIconButton(
-                enabled = canRefresh,
-                contentDescription = if (isLoading) "停止加载" else "刷新",
-                onClick = onRefreshClick,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = if (isLoading) BrowserIcons.Close else BrowserIcons.Refresh,
-                    contentDescription = if (isLoading) "停止加载" else "刷新",
-                    tint = if (canRefresh) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -163,14 +161,12 @@ private fun TraditionalBottomBarPreview() {
         TraditionalBottomBar(
             canGoBack = true,
             canGoForward = true,
-            canRefresh = true,
-            isLoading = false,
             tabCount = 3,
             onBackClick = {},
             onForwardClick = {},
-            onMenuClick = {},
+            onNewTabClick = {},
             onTabsClick = {},
-            onRefreshClick = {},
+            onMenuClick = {},
         )
     }
 }

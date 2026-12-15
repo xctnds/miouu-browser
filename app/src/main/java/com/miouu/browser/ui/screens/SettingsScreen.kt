@@ -1,4 +1,4 @@
-package com.miouu.browser.ui.browser
+package com.miouu.browser.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -36,14 +36,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,16 +60,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.miouu.browser.data.BookmarkSyncClient
 import com.miouu.browser.data.BrowserStorage
 import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
+import com.miouu.browser.ui.components.BrowserConfirmDialog
+import com.miouu.browser.ui.components.BrowserSubScreenTopBar
+import com.miouu.browser.ui.components.browserOutlinedFieldColors
+import com.miouu.browser.ui.components.browserSwitchColors
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
+import com.miouu.browser.util.FormatUtils
 import com.miouu.browser.util.UrlUtils
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class PendingClearAction(
@@ -109,6 +108,7 @@ fun SettingsScreen(
     onBottomBarStyleChange: (BottomBarStyle) -> Unit,
     onToggleAutoHideCapsule: (Boolean) -> Unit,
     onCapsuleTransparencyChange: (Float) -> Unit,
+    onCapsuleTransparencyChangeFinished: () -> Unit,
     onSaveSyncConfig: (endpointUrl: String, token: String) -> Unit,
     onClearSyncConfig: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
@@ -132,30 +132,10 @@ fun SettingsScreen(
             .background(BrowserColors.Background)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = BrowserIcons.ArrowBack,
-                    contentDescription = "返回",
-                    tint = BrowserColors.TextPrimary,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            Text(
-                text = "设置",
-                color = BrowserColors.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
+        BrowserSubScreenTopBar(
+            title = "设置",
+            onBack = onDismiss,
+        )
 
         Column(
             modifier = Modifier
@@ -295,13 +275,7 @@ fun SettingsScreen(
                         Switch(
                             checked = autoHideCapsuleOnScroll,
                             onCheckedChange = onToggleAutoHideCapsule,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = BrowserColors.Background,
-                                checkedTrackColor = BrowserColors.TextPrimary,
-                                uncheckedThumbColor = BrowserColors.Background,
-                                uncheckedTrackColor = BrowserColors.Border,
-                                uncheckedBorderColor = BrowserColors.Border,
-                            ),
+                            colors = browserSwitchColors(),
                         )
                     }
 
@@ -352,6 +326,7 @@ fun SettingsScreen(
                                 Slider(
                                     value = capsuleTransparency.coerceIn(0f, BrowserStorage.MAX_CAPSULE_TRANSPARENCY),
                                     onValueChange = onCapsuleTransparencyChange,
+                                    onValueChangeFinished = onCapsuleTransparencyChangeFinished,
                                     valueRange = 0f..BrowserStorage.MAX_CAPSULE_TRANSPARENCY,
                                     colors = SliderDefaults.colors(
                                         thumbColor = BrowserColors.TextPrimary,
@@ -387,7 +362,12 @@ fun SettingsScreen(
                         if (!syncConfig.isConfigured) {
                             "未配置，点击填写 Cloudflare 同步地址与密钥"
                         } else if (syncConfig.lastSyncedAt > 0L) {
-                            "$syncHost · 上次同步 ${formatSyncTime(syncConfig.lastSyncedAt)}"
+                            val syncedTime = FormatUtils.formatRelativeTime(
+                                timestampMillis = syncConfig.lastSyncedAt,
+                                prefixToday = true,
+                                includeTimeForSameYear = true,
+                            )
+                            "$syncHost · 上次同步 $syncedTime"
                         } else {
                             "$syncHost · 尚未同步（本地 $bookmarkCount 条书签）"
                         }
@@ -443,13 +423,7 @@ fun SettingsScreen(
                                 Switch(
                                     checked = syncConfig.autoSync,
                                     onCheckedChange = onToggleAutoSync,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = BrowserColors.Background,
-                                        checkedTrackColor = BrowserColors.TextPrimary,
-                                        uncheckedThumbColor = BrowserColors.Background,
-                                        uncheckedTrackColor = BrowserColors.Border,
-                                        uncheckedBorderColor = BrowserColors.Border,
-                                    ),
+                                    colors = browserSwitchColors(),
                                 )
                             }
 
@@ -576,48 +550,20 @@ fun SettingsScreen(
     }
 
     pendingAction?.let { action ->
-        AlertDialog(
-            onDismissRequest = { pendingAction = null },
-            containerColor = BrowserColors.Background,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = action.title,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BrowserColors.TextPrimary,
-                )
-            },
-            text = {
-                Text(
-                    text = action.message,
-                    fontSize = 14.sp,
-                    color = BrowserColors.TextSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        when (action) {
-                            PendingClearAction.HISTORY -> onClearHistory()
-                            PendingClearAction.CREDENTIALS -> onClearLoginCredentials()
-                            PendingClearAction.ALL -> onClearAllData()
-                        }
-                        pendingAction = null
-                    }
-                ) {
-                    Text(
-                        text = action.confirmLabel,
-                        color = BrowserColors.Danger,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+        BrowserConfirmDialog(
+            title = action.title,
+            message = action.message,
+            confirmText = action.confirmLabel,
+            isDestructive = true,
+            onConfirm = {
+                when (action) {
+                    PendingClearAction.HISTORY -> onClearHistory()
+                    PendingClearAction.CREDENTIALS -> onClearLoginCredentials()
+                    PendingClearAction.ALL -> onClearAllData()
                 }
+                pendingAction = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingAction = null }) {
-                    Text(text = "取消", color = BrowserColors.TextSecondary)
-                }
-            },
+            onDismiss = { pendingAction = null },
         )
     }
 
@@ -637,44 +583,15 @@ fun SettingsScreen(
     }
 
     if (showPullConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showPullConfirmDialog = false },
-            containerColor = BrowserColors.Background,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = "从云端拉取书签",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BrowserColors.TextPrimary,
-                )
+        BrowserConfirmDialog(
+            title = "从云端拉取书签",
+            message = "将使用 Cloudflare 云端书签覆盖当前本地的 $bookmarkCount 条书签，确定继续吗？",
+            confirmText = "确认拉取",
+            onConfirm = {
+                showPullConfirmDialog = false
+                onPullBookmarks()
             },
-            text = {
-                Text(
-                    text = "将使用 Cloudflare 云端书签覆盖当前本地的 $bookmarkCount 条书签，确定继续吗？",
-                    fontSize = 14.sp,
-                    color = BrowserColors.TextSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showPullConfirmDialog = false
-                        onPullBookmarks()
-                    }
-                ) {
-                    Text(
-                        text = "确认拉取",
-                        color = BrowserColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPullConfirmDialog = false }) {
-                    Text(text = "取消", color = BrowserColors.TextSecondary)
-                }
-            },
+            onDismiss = { showPullConfirmDialog = false },
         )
     }
 }
@@ -692,15 +609,7 @@ private fun BookmarkSyncConfigDialog(
     var endpointError by remember { mutableStateOf(false) }
     var tokenError by remember { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = BrowserColors.TextPrimary,
-        unfocusedBorderColor = BrowserColors.Border,
-        focusedContainerColor = BrowserColors.SurfaceMuted,
-        unfocusedContainerColor = BrowserColors.SurfaceMuted,
-        cursorColor = BrowserColors.TextPrimary,
-        focusedTextColor = BrowserColors.TextPrimary,
-        unfocusedTextColor = BrowserColors.TextPrimary,
-    )
+    val fieldColors = browserOutlinedFieldColors()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -807,7 +716,9 @@ private fun BookmarkSyncConfigDialog(
                 onClick = {
                     val trimmedUrl = endpoint.trim()
                     val trimmedToken = token.trim()
-                    endpointError = trimmedUrl.isEmpty()
+                    val normalizedEndpoint = BookmarkSyncClient.normalizeEndpointUrl(trimmedUrl)
+                    endpointError = trimmedUrl.isEmpty() ||
+                        UrlUtils.extractDisplayHost(normalizedEndpoint).isBlank()
                     tokenError = trimmedToken.isEmpty()
                     if (!endpointError && !tokenError) {
                         onSave(trimmedUrl, trimmedToken)
@@ -840,23 +751,6 @@ private fun BookmarkSyncConfigDialog(
             }
         },
     )
-}
-
-private fun formatSyncTime(timestamp: Long): String {
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = timestamp }
-    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
-    val dayDiff = now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR)
-    return when {
-        sameYear && dayDiff == 0 ->
-            SimpleDateFormat("今天 HH:mm", Locale.getDefault()).format(Date(timestamp))
-        sameYear && dayDiff == 1 ->
-            SimpleDateFormat("昨天 HH:mm", Locale.getDefault()).format(Date(timestamp))
-        sameYear ->
-            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
-        else ->
-            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(timestamp))
-    }
 }
 
 @Composable

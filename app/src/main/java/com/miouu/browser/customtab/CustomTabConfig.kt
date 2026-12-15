@@ -7,6 +7,7 @@ import androidx.annotation.ColorInt
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.IntentCompat
 import androidx.core.os.BundleCompat
+import com.miouu.browser.util.UrlUtils
 
 internal data class CustomTabMenuItem(
     val title: String,
@@ -15,7 +16,6 @@ internal data class CustomTabMenuItem(
 
 internal data class CustomTabConfig(
     val initialUrl: String,
-    val isCustomTabRequest: Boolean,
     @get:ColorInt val toolbarColor: Int?,
     val showTitle: Boolean,
     val showShareAction: Boolean,
@@ -25,9 +25,7 @@ internal data class CustomTabConfig(
         fun fromIntent(intent: Intent?): CustomTabConfig? {
             if (intent == null) return null
             val url = intent.dataString?.trim().orEmpty()
-            if (!url.startsWith("http://", ignoreCase = true) &&
-                !url.startsWith("https://", ignoreCase = true)
-            ) {
+            if (!UrlUtils.isHttpOrHttpsUrl(url)) {
                 return null
             }
 
@@ -69,7 +67,6 @@ internal data class CustomTabConfig(
 
             return CustomTabConfig(
                 initialUrl = url,
-                isCustomTabRequest = isCustomTabRequest,
                 toolbarColor = toolbarColor,
                 showTitle = showTitle,
                 showShareAction = showShareAction,

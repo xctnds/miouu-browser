@@ -14,8 +14,8 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -25,7 +25,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,10 +36,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -50,10 +51,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,13 +68,25 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.miouu.browser.BrowserActivityHostDelegate
 import com.miouu.browser.MainActivity
 import com.miouu.browser.R
+import com.miouu.browser.download.BrowserDownloadController
+import com.miouu.browser.ui.components.DownloadFeedbackHost
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.ui.theme.BrowserTheme
+import com.miouu.browser.util.LocalNetworkPermissionHelper
 import com.miouu.browser.util.UrlUtils
+import com.miouu.browser.web.WebViewConfigHelper
 import com.miouu.browser.web.WebViewNavigationHelper
+import kotlinx.coroutines.launch
 
 /**
  * Lightweight browser activity for Custom Tabs and external http/https VIEW intents.
@@ -83,26 +98,20 @@ class CustomTabActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private var defaultUserAgent: String? = null
-    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
-
     private var customFullscreenView by mutableStateOf<View?>(null)
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var lastPromptedLocalNetworkUrl: String? = null
+    private lateinit var downloadController: BrowserDownloadController
 
-    private val singleFilePicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        pendingFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
-        pendingFileCallback = null
-    }
-
-    private val multiFilePicker = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        pendingFileCallback?.onReceiveValue(
-            if (uris.isNotEmpty()) uris.toTypedArray() else null,
-        )
-        pendingFileCallback = null
-    }
+    private val hostDelegate = BrowserActivityHostDelegate(
+        activity = this,
+        onMessage = { showToast(it) },
+        onNotificationPermissionGranted = {
+            if (::downloadController.isInitialized) {
+                downloadController.onNotificationPermissionGranted()
+            }
+        },
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,54 +145,89 @@ class CustomTabActivity : ComponentActivity() {
         )
         window.isNavigationBarContrastEnforced = false
 
-        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
-
         val appName = getString(R.string.app_name)
+
+        downloadController = BrowserDownloadController.getInstance(applicationContext)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch {
+                    downloadController.notificationPermissionRequests.collect {
+                        hostDelegate.requestNotificationPermissionIfNeeded()
+                    }
+                }
+                launch {
+                    downloadController.toastMessages.collect { message ->
+                        showToast(message)
+                    }
+                }
+            }
+        }
 
         setContent {
             BrowserTheme {
-                CustomTabScreen(
-                    config = config,
-                    toolbarColor = Color(resolvedToolbarColor),
-                    isDarkToolbar = isDarkToolbar,
-                    appName = appName,
-                    fullscreenView = customFullscreenView,
-                    onExitFullscreen = { exitFullscreen() },
-                    onCreateWebView = { onStateUpdate ->
-                        createConfiguredWebView(config.initialUrl, onStateUpdate)
-                    },
-                    onToggleDesktopMode = { enableDesktop ->
-                        applyDesktopMode(enableDesktop)
-                    },
-                    onCopyUrl = { url -> copyUrlToClipboard(url) },
-                    onShareUrl = { url, title -> shareUrl(url, title) },
-                    onOpenInBrowser = { url -> openInFullBrowser(url) },
-                    onInvokeCustomMenuItem = { item, url -> invokeCustomMenuItem(item, url) },
-                    onClose = { closeCustomTab() },
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    CustomTabScreen(
+                        config = config,
+                        toolbarColor = Color(resolvedToolbarColor),
+                        isDarkToolbar = isDarkToolbar,
+                        appName = appName,
+                        fullscreenView = customFullscreenView,
+                        onExitFullscreen = { exitFullscreen() },
+                        onCreateWebView = { initialDesktopMode, onStateTransform ->
+                            createConfiguredWebView(
+                                initialUrl = config.initialUrl,
+                                initialDesktopMode = initialDesktopMode,
+                                onStateTransform = onStateTransform,
+                            )
+                        },
+                        onReloadRequest = { targetUrl ->
+                            reloadWebView(targetUrl)
+                        },
+                        onToggleDesktopMode = { enableDesktop ->
+                            applyDesktopMode(enableDesktop)
+                        },
+                        onCopyUrl = { url -> copyUrlToClipboard(url) },
+                        onShareUrl = { url, title -> shareUrl(url, title) },
+                        onOpenInBrowser = { url -> openInFullBrowser(url) },
+                        onInvokeCustomMenuItem = { item, url -> invokeCustomMenuItem(item, url) },
+                        onClose = { closeCustomTab() },
+                    )
+
+                    DownloadFeedbackHost(
+                        downloadController = downloadController,
+                        onOpenDownloads = {
+                            runCatching {
+                                startActivity(
+                                    BrowserDownloadController.buildOpenDownloadsIntent(this@CustomTabActivity),
+                                )
+                            }
+                        },
+                        bannerModifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(bottom = 24.dp),
+                    )
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val nextUrl = CustomTabConfig.fromIntent(intent)?.initialUrl ?: return
+        lastPromptedLocalNetworkUrl = null
+        val view = webView ?: return
+        loadUrlWithLocalNetworkCheck(view, nextUrl)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(
         initialUrl: String,
-        onStateUpdate: (CustomTabPageState) -> Unit,
+        initialDesktopMode: Boolean,
+        onStateTransform: ((CustomTabPageState) -> CustomTabPageState) -> Unit,
     ): WebView {
-        var currentState = CustomTabPageState(
-            url = initialUrl,
-            title = "",
-            progress = 10,
-            isLoading = true,
-            canGoBack = false,
-            canGoForward = false,
-        )
-
-        fun emit(transform: (CustomTabPageState) -> CustomTabPageState) {
-            currentState = transform(currentState)
-            onStateUpdate(currentState)
-        }
-
         val view = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -194,26 +238,19 @@ class CustomTabActivity : ComponentActivity() {
             isHorizontalScrollBarEnabled = false
             overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
 
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                builtInZoomControls = true
-                displayZoomControls = false
-                loadsImagesAutomatically = true
-                mediaPlaybackRequiresUserGesture = false
-                setSupportMultipleWindows(false)
-                javaScriptCanOpenWindowsAutomatically = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                allowContentAccess = true
-                if (defaultUserAgent == null) {
-                    defaultUserAgent = userAgentString
-                }
+            if (defaultUserAgent == null) {
+                defaultUserAgent = settings.userAgentString
             }
+            WebViewConfigHelper.applyCommonSettings(
+                webView = this,
+                isDesktopMode = initialDesktopMode,
+                defaultUserAgent = defaultUserAgent,
+            )
 
             runCatching {
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(this, true)
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -247,11 +284,11 @@ class CustomTabActivity : ComponentActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    emit { prev ->
+                    onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
                             isLoading = true,
-                            progress = prev.progress.coerceAtLeast(10),
+                            progress = 5,
                             canGoBack = view?.canGoBack() ?: prev.canGoBack,
                             canGoForward = view?.canGoForward() ?: prev.canGoForward,
                         )
@@ -260,7 +297,7 @@ class CustomTabActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    emit { prev ->
+                    onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
                             title = view?.title?.takeIf { it.isNotBlank() } ?: prev.title,
@@ -278,7 +315,7 @@ class CustomTabActivity : ComponentActivity() {
                     isReload: Boolean,
                 ) {
                     super.doUpdateVisitedHistory(view, url, isReload)
-                    emit { prev ->
+                    onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
                             canGoBack = view?.canGoBack() ?: prev.canGoBack,
@@ -287,26 +324,50 @@ class CustomTabActivity : ComponentActivity() {
                     }
                 }
 
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (view !== webView || request?.isForMainFrame != true) return
+                    val failingUrl = request.url?.toString().orEmpty()
+                    if (failingUrl.isBlank() || failingUrl == lastPromptedLocalNetworkUrl) return
+                    if (LocalNetworkPermissionHelper.needsLocalNetworkPermission(this@CustomTabActivity) &&
+                        LocalNetworkPermissionHelper.isPossibleLocalNetworkError(
+                            context = this@CustomTabActivity,
+                            url = failingUrl,
+                            description = error?.description,
+                        )
+                    ) {
+                        lastPromptedLocalNetworkUrl = failingUrl
+                        hostDelegate.requestLocalNetworkPermission { granted ->
+                            if (granted && view === webView) {
+                                view?.loadUrl(failingUrl)
+                            }
+                        }
+                    }
+                }
+
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
-                    if (view === webView) {
-                        (view?.parent as? ViewGroup)?.removeView(view)
-                        view?.destroy()
+                    if (view != null && view === webView) {
+                        WebViewConfigHelper.safeDestroyWebView(view)
                         webView = null
                         showToast("页面渲染异常，已自动关闭")
                         closeCustomTab()
-                        return true
                     }
-                    return false
+                    // 始终返回 true，避免系统直接终止整个应用进程
+                    return true
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     super.onProgressChanged(view, newProgress)
-                    emit { prev ->
+                    onStateTransform { prev ->
                         prev.copy(
                             progress = newProgress,
                             isLoading = newProgress in 1..99,
@@ -319,7 +380,7 @@ class CustomTabActivity : ComponentActivity() {
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     super.onReceivedTitle(view, title)
                     if (!title.isNullOrBlank()) {
-                        emit { prev -> prev.copy(title = title) }
+                        onStateTransform { prev -> prev.copy(title = title) }
                     }
                 }
 
@@ -329,28 +390,14 @@ class CustomTabActivity : ComponentActivity() {
                     fileChooserParams: FileChooserParams?,
                 ): Boolean {
                     if (filePathCallback == null) return false
-                    pendingFileCallback?.onReceiveValue(null)
-                    pendingFileCallback = filePathCallback
                     val acceptTypes = fileChooserParams?.acceptTypes
                         ?.filter { it.isNotBlank() }
                         ?.toTypedArray()
-                        ?.takeIf { it.isNotEmpty() }
                         ?: arrayOf("*/*")
                     val allowMultiple =
                         fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                    return runCatching {
-                        if (allowMultiple) {
-                            multiFilePicker.launch(acceptTypes)
-                        } else {
-                            singleFilePicker.launch(acceptTypes)
-                        }
-                        true
-                    }.getOrElse {
-                        pendingFileCallback?.onReceiveValue(null)
-                        pendingFileCallback = null
-                        showToast("无法打开文件选择器")
-                        false
-                    }
+                    hostDelegate.launchFileChooser(filePathCallback, acceptTypes, allowMultiple)
+                    return true
                 }
 
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -358,6 +405,7 @@ class CustomTabActivity : ComponentActivity() {
                     customFullscreenCallback?.onCustomViewHidden()
                     customFullscreenView = view
                     customFullscreenCallback = callback
+                    setFullscreenSystemBarsVisible(false)
                 }
 
                 override fun onHideCustomView() {
@@ -365,18 +413,51 @@ class CustomTabActivity : ComponentActivity() {
                 }
             }
 
-            loadUrl(initialUrl)
+            post {
+                if (webView !== this || isFinishing || isDestroyed) return@post
+                loadUrlWithLocalNetworkCheck(this, initialUrl)
+            }
         }
 
         webView = view
         return view
     }
 
+    private fun loadUrlWithLocalNetworkCheck(view: WebView, targetUrl: String) {
+        if (UrlUtils.isLocalNetworkUrl(targetUrl) &&
+            LocalNetworkPermissionHelper.needsLocalNetworkPermission(this)
+        ) {
+            hostDelegate.requestLocalNetworkPermission { _ ->
+                if (webView === view && !isFinishing && !isDestroyed) {
+                    view.loadUrl(targetUrl)
+                }
+            }
+        } else {
+            view.loadUrl(targetUrl)
+        }
+    }
+
+    private fun reloadWebView(currentUrl: String) {
+        val view = webView ?: return
+        lastPromptedLocalNetworkUrl = null
+        if (UrlUtils.isLocalNetworkUrl(currentUrl) &&
+            LocalNetworkPermissionHelper.needsLocalNetworkPermission(this)
+        ) {
+            hostDelegate.requestLocalNetworkPermission { _ ->
+                if (webView === view && !isFinishing && !isDestroyed) {
+                    view.reload()
+                }
+            }
+        } else {
+            view.reload()
+        }
+    }
+
     private fun applyDesktopMode(enableDesktop: Boolean) {
         val currentWebView = webView ?: return
         val baseUa = defaultUserAgent ?: currentWebView.settings.userAgentString
         currentWebView.settings.userAgentString = if (enableDesktop) {
-            DESKTOP_USER_AGENT
+            WebViewConfigHelper.DESKTOP_USER_AGENT
         } else {
             baseUa
         }
@@ -385,10 +466,25 @@ class CustomTabActivity : ComponentActivity() {
         currentWebView.reload()
     }
 
+    private fun setFullscreenSystemBarsVisible(visible: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (visible) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     private fun exitFullscreen() {
+        val wasFullscreen = customFullscreenView != null || customFullscreenCallback != null
         customFullscreenView = null
         customFullscreenCallback?.onCustomViewHidden()
         customFullscreenCallback = null
+        if (wasFullscreen) {
+            setFullscreenSystemBarsVisible(true)
+        }
     }
 
     private fun openInFullBrowser(url: String) {
@@ -450,7 +546,9 @@ class CustomTabActivity : ComponentActivity() {
     }
 
     private fun showToast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        runOnUiThread {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onResume() {
@@ -459,27 +557,17 @@ class CustomTabActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        runCatching { CookieManager.getInstance().flush() }
         webView?.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
         exitFullscreen()
-        pendingFileCallback?.onReceiveValue(null)
-        pendingFileCallback = null
-        webView?.let { view ->
-            view.stopLoading()
-            (view.parent as? ViewGroup)?.removeView(view)
-            view.destroy()
-        }
+        hostDelegate.onDestroy()
+        webView?.let { WebViewConfigHelper.safeDestroyWebView(it) }
         webView = null
         super.onDestroy()
-    }
-
-    private companion object {
-        const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }
 
@@ -500,7 +588,8 @@ private fun CustomTabScreen(
     appName: String,
     fullscreenView: View?,
     onExitFullscreen: () -> Unit,
-    onCreateWebView: ((CustomTabPageState) -> Unit) -> WebView,
+    onCreateWebView: (Boolean, ((CustomTabPageState) -> CustomTabPageState) -> Unit) -> WebView,
+    onReloadRequest: (String) -> Unit,
     onToggleDesktopMode: (Boolean) -> Unit,
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String, String) -> Unit,
@@ -513,7 +602,7 @@ private fun CustomTabScreen(
             CustomTabPageState(
                 url = config.initialUrl,
                 title = "",
-                progress = 10,
+                progress = 0,
                 isLoading = true,
                 canGoBack = false,
                 canGoForward = false,
@@ -521,8 +610,16 @@ private fun CustomTabScreen(
         )
     }
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
+    var isWebViewMounted by remember { mutableStateOf(false) }
     var isDesktopMode by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(config.initialUrl) {
+        // 先完成首帧纯 Compose 渲染，让活动立即跳转展示，再延迟挂载 WebView 加载网页
+        withFrameNanos { }
+        withFrameNanos { }
+        isWebViewMounted = true
+    }
 
     BackHandler {
         when {
@@ -561,7 +658,13 @@ private fun CustomTabScreen(
                 onReloadOrStop = {
                     val view = webViewInstance
                     if (view != null) {
-                        if (pageState.isLoading) view.stopLoading() else view.reload()
+                        if (pageState.isLoading) {
+                            view.stopLoading()
+                            pageState = pageState.copy(isLoading = false)
+                        } else {
+                            pageState = pageState.copy(isLoading = true, progress = 0)
+                            onReloadRequest(pageState.url)
+                        }
                     }
                 },
                 onOpenInBrowser = { onOpenInBrowser(pageState.url) },
@@ -577,18 +680,21 @@ private fun CustomTabScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .background(BrowserColors.Background),
             ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = {
-                        onCreateWebView { updated ->
-                            pageState = updated
-                        }.also { created ->
-                            webViewInstance = created
-                        }
-                    },
-                )
+                if (isWebViewMounted) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = {
+                            onCreateWebView(isDesktopMode) { transform ->
+                                pageState = transform(pageState)
+                            }.also { created ->
+                                webViewInstance = created
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -929,20 +1035,32 @@ private fun CustomTabTopBar(
             }
         }
 
-        if (pageState.isLoading && pageState.progress in 1..99) {
-            LinearProgressIndicator(
-                progress = { pageState.progress / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = if (isDarkToolbar) Color.White else BrowserColors.ProgressIndicator,
-                trackColor = if (isDarkToolbar) {
-                    Color.White.copy(alpha = 0.2f)
-                } else {
-                    BrowserColors.ProgressTrack
-                },
-                drawStopIndicator = {},
-            )
+        if (pageState.isLoading) {
+            val progressColor = if (isDarkToolbar) Color.White else BrowserColors.ProgressIndicator
+            val progressTrackColor = if (isDarkToolbar) {
+                Color.White.copy(alpha = 0.2f)
+            } else {
+                BrowserColors.ProgressTrack
+            }
+            if (pageState.progress in 15..99) {
+                LinearProgressIndicator(
+                    progress = { pageState.progress / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = progressColor,
+                    trackColor = progressTrackColor,
+                    drawStopIndicator = {},
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = progressColor,
+                    trackColor = progressTrackColor,
+                )
+            }
         } else {
             HorizontalDivider(thickness = 1.dp, color = dividerColor)
         }

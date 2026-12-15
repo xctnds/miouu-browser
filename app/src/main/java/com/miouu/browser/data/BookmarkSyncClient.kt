@@ -255,11 +255,11 @@ object BookmarkSyncClient {
             }
 
             val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val responseText = stream?.use { readLimitedUtf8(it) }.orEmpty()
-
             when (code) {
-                in 200..299 -> Result.success(responseText)
+                in 200..299 -> {
+                    val responseText = connection.inputStream?.use { readLimitedUtf8(it) }.orEmpty()
+                    Result.success(responseText)
+                }
                 401 -> Result.failure(IllegalStateException("密钥验证失败（401），请检查 SYNC_TOKEN"))
                 404 -> Result.failure(IllegalStateException("接口不存在（404），请确认地址路径为 /bookmarks"))
                 413 -> Result.failure(IllegalStateException("书签数据超出限制（413）"))
@@ -283,7 +283,9 @@ object BookmarkSyncClient {
             val read = buffered.read(buffer)
             if (read <= 0) break
             total += read
-            if (total > MAX_RESPONSE_BYTES) break
+            if (total > MAX_RESPONSE_BYTES) {
+                throw IllegalStateException("云端书签响应超过 1MB 上限")
+            }
             out.write(buffer, 0, read)
         }
         return out.toString(Charsets.UTF_8.name())

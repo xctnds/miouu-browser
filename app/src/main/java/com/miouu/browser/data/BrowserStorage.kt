@@ -100,9 +100,10 @@ class BrowserStorage(context: Context) {
         remoteBookmarks: List<Bookmark>,
         remoteUpdatedAt: Long,
     ): List<Bookmark> {
-        val existingIconMap = buildBookmarkIconMap()
+        val currentBookmarks = getBookmarks()
+        val existingIconMap = buildBookmarkIconMap(currentBookmarks)
         val cachedIconIndex = FaviconFetcher.buildCachedIconIndex(appContext)
-        val previousPaths = getBookmarks().mapNotNull { it.iconPath }
+        val previousPaths = currentBookmarks.mapNotNull { it.iconPath }
 
         val hydrated = remoteBookmarks.map { item ->
             val host = UrlUtils.extractNormalizedHost(item.url)
@@ -132,7 +133,7 @@ class BrowserStorage(context: Context) {
             val array = JSONArray(rawJson)
             buildList(array.length()) {
                 for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
+                    val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
                     val title = obj.optString("title")
                     val url = obj.optString("url")
@@ -167,13 +168,19 @@ class BrowserStorage(context: Context) {
         }
         val current = getBookmarks().toMutableList()
         val existingIndex = current.indexOfFirst {
-            UrlUtils.isSamePageOrHost(it.url, normalizedUrl)
+            UrlUtils.isSamePage(it.url, normalizedUrl)
         }
+        val replacedPaths = mutableListOf<String>()
         if (existingIndex >= 0) {
             val existing = current[existingIndex]
+            val nextIconPath = iconPath ?: existing.iconPath
+            if (nextIconPath != null && existing.iconPath != null && existing.iconPath != nextIconPath) {
+                replacedPaths.add(existing.iconPath)
+            }
             current[existingIndex] = existing.copy(
                 title = displayTitle,
-                iconPath = iconPath ?: existing.iconPath,
+                url = normalizedUrl,
+                iconPath = nextIconPath,
             )
         } else {
             current.add(
@@ -186,6 +193,7 @@ class BrowserStorage(context: Context) {
             )
         }
         saveBookmarks(current)
+        cleanupOrphanedIcons(replacedPaths, bookmarks = current)
         return current
     }
 
@@ -234,16 +242,15 @@ class BrowserStorage(context: Context) {
         val replacedPaths = mutableListOf<String>()
 
         val updated = current.map { bookmark ->
-            val matchedByUrl = UrlUtils.isSamePageOrHost(bookmark.url, pageUrl)
             val bookmarkHost = UrlUtils.extractNormalizedHost(bookmark.url)
-            val matchedByHost = pageHost.isNotBlank() && pageHost == bookmarkHost
-            // Only honor sourceBookmarkId when hosts are compatible (e.g. google.com -> google.com.hk)
-            // so a stale or third-party navigation can never overwrite an unrelated bookmark's icon.
+            val matchedByHost = UrlUtils.isSameNormalizedHost(bookmark.url, pageUrl)
+            // 仅当重定向后域名与原书签域名兼容（如 google.com -> google.com.hk 或同主域子域）
+            // 才允许通过 sourceBookmarkId 更新，防止第三方跳转覆盖无关书签图标。
             val matchedById = sourceBookmarkId != null &&
                 bookmark.id == sourceBookmarkId &&
                 isCompatibleRedirectHost(bookmarkHost, pageHost)
 
-            if ((matchedById || matchedByUrl || matchedByHost) &&
+            if ((matchedById || matchedByHost) &&
                 FaviconFetcher.shouldReplaceIcon(bookmark.iconPath, iconPath)
             ) {
                 changed = true
@@ -264,25 +271,23 @@ class BrowserStorage(context: Context) {
         if (bookmarkHost.isBlank() || pageHost.isBlank()) return false
         if (bookmarkHost == pageHost) return true
         if (pageHost.endsWith(".$bookmarkHost") || bookmarkHost.endsWith(".$pageHost")) return true
-        val bookmarkLabel = bookmarkHost.substringBefore('.')
-        val pageLabel = pageHost.substringBefore('.')
-        return bookmarkLabel.length >= 3 && bookmarkLabel == pageLabel
+        // 仅允许根域名与地区顶级域重定向（如 google.com -> google.com.hk），排除多级子域前缀巧合（如 docs.google.com vs docs.github.com）
+        val bookmarkParts = bookmarkHost.split('.')
+        val pageParts = pageHost.split('.')
+        return bookmarkParts.size == 2 &&
+            pageParts.size in 2..3 &&
+            bookmarkParts[0].length >= 3 &&
+            bookmarkParts[0] == pageParts[0] &&
+            (pageParts.size == 2 || pageParts[1] == bookmarkParts[1])
     }
 
     fun removeBookmark(bookmarkId: String): List<Bookmark> {
         val current = getBookmarks()
-        val removed = current.filter { it.id == bookmarkId }
+        val removedPaths = current.filter { it.id == bookmarkId }.mapNotNull { it.iconPath }
         val updated = current.filterNot { it.id == bookmarkId }
         saveBookmarks(updated)
-        cleanupRemovedIcons(removed, updated)
+        cleanupOrphanedIcons(candidatePaths = removedPaths, bookmarks = updated)
         return updated
-    }
-
-    private fun cleanupRemovedIcons(removed: List<Bookmark>, remaining: List<Bookmark>) {
-        cleanupOrphanedIcons(
-            candidatePaths = removed.mapNotNull { it.iconPath },
-            bookmarks = remaining,
-        )
     }
 
     private fun cleanupOrphanedIcons(
@@ -378,7 +383,7 @@ class BrowserStorage(context: Context) {
         visitedAt: Long = System.currentTimeMillis(),
     ): List<HistoryItem> {
         val trimmedUrl = url.trim()
-        if (!UrlUtils.isWebUrl(trimmedUrl)) return getHistory()
+        if (!UrlUtils.isHttpOrHttpsUrl(trimmedUrl)) return getHistory()
         val displayTitle = title.trim().ifBlank {
             UrlUtils.extractDisplayHost(trimmedUrl).ifBlank { trimmedUrl }
         }
@@ -439,16 +444,13 @@ class BrowserStorage(context: Context) {
         if (iconPath.isBlank() || !File(iconPath).exists()) return null
         val current = readRawHistory()
         if (current.isEmpty()) return null
-        val pageHost = UrlUtils.extractNormalizedHost(pageUrl)
         var changed = false
         val replacedPaths = mutableListOf<String>()
 
         val updated = current.map { item ->
-            val matchedByUrl = UrlUtils.isSamePageOrHost(item.url, pageUrl)
-            val itemHost = UrlUtils.extractNormalizedHost(item.url)
-            val matchedByHost = pageHost.isNotBlank() && pageHost == itemHost
+            val matchedByHost = UrlUtils.isSameNormalizedHost(item.url, pageUrl)
 
-            if ((matchedByUrl || matchedByHost) &&
+            if (matchedByHost &&
                 FaviconFetcher.shouldReplaceIcon(item.iconPath, iconPath)
             ) {
                 changed = true
@@ -488,7 +490,7 @@ class BrowserStorage(context: Context) {
             val array = JSONArray(rawJson)
             buildList(array.length()) {
                 for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
+                    val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
                     val title = obj.optString("title")
                     val url = obj.optString("url")
@@ -511,9 +513,9 @@ class BrowserStorage(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun buildBookmarkIconMap(): Map<String, String> {
+    private fun buildBookmarkIconMap(bookmarks: List<Bookmark> = getBookmarks()): Map<String, String> {
         val map = HashMap<String, String>()
-        getBookmarks().forEach { bookmark ->
+        bookmarks.forEach { bookmark ->
             val path = bookmark.iconPath?.takeIf { it.isNotBlank() && File(it).exists() }
                 ?: return@forEach
             val host = UrlUtils.extractNormalizedHost(bookmark.url)
@@ -587,7 +589,7 @@ class BrowserStorage(context: Context) {
 
         private const val MAX_HISTORY_ITEMS = 500
 
-        const val DEFAULT_CAPSULE_TRANSPARENCY = 0.25f
+        private const val DEFAULT_CAPSULE_TRANSPARENCY = 0.25f
         const val MAX_CAPSULE_TRANSPARENCY = 0.75f
     }
 }

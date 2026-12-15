@@ -1,9 +1,7 @@
 package com.miouu.browser.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -37,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,23 +59,33 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.miouu.browser.data.BookmarkSyncClient
 import com.miouu.browser.data.BookmarkSyncResult
 import com.miouu.browser.data.BrowserStorage
+import com.miouu.browser.download.BrowserDownloadController
 import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.ui.browser.AddressBar
-import com.miouu.browser.ui.browser.BookmarkEditorDialog
 import com.miouu.browser.ui.browser.BrowserMenuSheet
 import com.miouu.browser.ui.browser.FloatingCapsuleBar
-import com.miouu.browser.ui.browser.HistoryScreen
-import com.miouu.browser.ui.browser.SettingsScreen
 import com.miouu.browser.ui.browser.TabManagerOverlay
 import com.miouu.browser.ui.browser.TraditionalBottomBar
+import com.miouu.browser.ui.components.BookmarkEditorDialog
+import com.miouu.browser.ui.components.BrowserConfirmDialog
+import com.miouu.browser.ui.components.DownloadFeedbackHost
+import com.miouu.browser.ui.components.PullToRefreshIndicator
 import com.miouu.browser.ui.home.HomeScreen
+import com.miouu.browser.ui.screens.DownloadsScreen
+import com.miouu.browser.ui.screens.HistoryScreen
+import com.miouu.browser.ui.screens.SettingsScreen
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.util.UrlUtils
 import com.miouu.browser.web.BrowserTabManager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class FaviconCapturedEvent(
     val sourceBookmarkId: String?,
@@ -97,10 +107,19 @@ private data class QuickBookmarkDraft(
     val pageFaviconPath: String?,
 )
 
+private sealed interface BrowserOverlay {
+    data object None : BrowserOverlay
+    data object TabManager : BrowserOverlay
+    data object History : BrowserOverlay
+    data object Downloads : BrowserOverlay
+    data object Settings : BrowserOverlay
+}
+
+private class MutableRef<T>(var value: T)
+
 private class AddressBarSnapshot(
     var title: String = "",
     var url: String = "",
-    var isBookmarked: Boolean = false,
     var isDesktopMode: Boolean = false,
     var isIncognito: Boolean = false,
 )
@@ -109,16 +128,19 @@ private class AddressBarSnapshot(
 fun BrowserApp(
     tabManager: BrowserTabManager,
     storage: BrowserStorage,
+    downloadController: BrowserDownloadController,
     toastEvents: SharedFlow<String>,
     faviconEvents: SharedFlow<FaviconCapturedEvent>,
     historyEvents: SharedFlow<HistoryRecordEvent>,
+    openDownloadsEvents: Flow<Unit> = emptyFlow(),
+    onExitApp: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hostView = LocalView.current
-    var activeToast by remember { mutableStateOf<Toast?>(null) }
+    val activeToastRef = remember { MutableRef<Toast?>(null) }
 
     var searchEngine by remember { mutableStateOf(storage.getSelectedSearchEngine()) }
     var bookmarks by remember { mutableStateOf(storage.getBookmarks()) }
@@ -128,13 +150,15 @@ fun BrowserApp(
     var bottomBarStyle by remember { mutableStateOf(storage.getBottomBarStyle()) }
     var syncConfig by remember { mutableStateOf(storage.getBookmarkSyncConfig()) }
     var isSyncingBookmarks by remember { mutableStateOf(false) }
-    var autoSyncJob by remember { mutableStateOf<Job?>(null) }
+    val autoSyncJobRef = remember { MutableRef<Job?>(null) }
+    val syncMutex = remember { Mutex() }
     val coroutineScope = rememberCoroutineScope()
+
     var isEditingAddress by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
-    var showTabManager by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var activeOverlay by remember { mutableStateOf<BrowserOverlay>(BrowserOverlay.None) }
+    val downloads by downloadController.downloads.collectAsState()
+    var showClearDataDialog by remember { mutableStateOf(false) }
     var quickBookmarkDraft by remember { mutableStateOf<QuickBookmarkDraft?>(null) }
 
     val activeTab = tabManager.activeTab
@@ -142,7 +166,6 @@ fun BrowserApp(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val capsuleBottomPadding = (navBarBottom + 12.dp) * (2f / 3f)
-    // Compensate for the 8.dp vertical halo padding inside FloatingCapsuleBar so visual position matches
     val capsuleContainerBottomPadding = (capsuleBottomPadding - 8.dp).coerceAtLeast(0.dp)
 
     fun clearAllInputFocus() {
@@ -152,7 +175,7 @@ fun BrowserApp(
         keyboardController?.hide()
     }
 
-    // Only clear Home search bar focus when returning from background; keep webpage behavior default.
+    // 仅在主页退到后台再返回时清除搜索栏焦点，保持网页行为默认
     DisposableEffect(lifecycleOwner) {
         var wentToBackgroundOnHome = false
         val observer = LifecycleEventObserver { _, event ->
@@ -188,17 +211,26 @@ fun BrowserApp(
         }
     }
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
     fun showToast(message: String) {
-        activeToast?.cancel()
-        activeToast = Toast.makeText(
-            context.applicationContext,
-            message,
-            Toast.LENGTH_SHORT,
-        ).also { it.show() }
+        val showAction = {
+            activeToastRef.value?.cancel()
+            activeToastRef.value = Toast.makeText(
+                context.applicationContext,
+                message,
+                Toast.LENGTH_SHORT,
+            ).also { it.show() }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showAction()
+        } else {
+            mainHandler.post(showAction)
+        }
     }
 
     val matchedBookmark = if (!activeTab.isHomePage && activeTab.url.isNotBlank()) {
-        bookmarks.firstOrNull { UrlUtils.isSamePageOrHost(it.url, activeTab.url) }
+        bookmarks.firstOrNull { UrlUtils.isSamePage(it.url, activeTab.url) }
     } else {
         null
     }
@@ -231,36 +263,47 @@ fun BrowserApp(
         }
         if (!silent && isSyncingBookmarks) return
 
+        if (silent) {
+            autoSyncJobRef.value?.cancel()
+        }
+
         val job = coroutineScope.launch {
-            if (!silent) isSyncingBookmarks = true
-            try {
-                val latestBookmarks = storage.getBookmarks()
-                val now = System.currentTimeMillis()
-                val updatedAt = storage.getBookmarksUpdatedAt().takeIf { it > 0L } ?: now
-                when (val result = BookmarkSyncClient.pushBookmarks(currentConfig, latestBookmarks, updatedAt)) {
-                    is BookmarkSyncResult.Pushed -> {
-                        storage.setBookmarksUpdatedAt(updatedAt)
-                        syncConfig = storage.updateLastSyncedAt(result.syncedAt)
-                        if (!silent) {
-                            showToast("已上传 ${result.count} 条书签到云端")
+            if (silent) {
+                // 连续增删改书签时防抖，避免多个并发 PUT 乱序覆盖云端
+                delay(800L)
+            }
+            syncMutex.withLock {
+                if (!silent) isSyncingBookmarks = true
+                try {
+                    val latestConfig = syncConfig
+                    if (!latestConfig.isConfigured) return@withLock
+                    val latestBookmarks = storage.getBookmarks()
+                    val now = System.currentTimeMillis()
+                    val updatedAt = storage.getBookmarksUpdatedAt().takeIf { it > 0L } ?: now
+                    when (val result = BookmarkSyncClient.pushBookmarks(latestConfig, latestBookmarks, updatedAt)) {
+                        is BookmarkSyncResult.Pushed -> {
+                            storage.setBookmarksUpdatedAt(updatedAt)
+                            syncConfig = storage.updateLastSyncedAt(result.syncedAt)
+                            if (!silent) {
+                                showToast("已上传 ${result.count} 条书签到云端")
+                            }
                         }
-                    }
 
-                    is BookmarkSyncResult.Error -> {
-                        if (!silent) {
-                            showToast(result.message)
+                        is BookmarkSyncResult.Error -> {
+                            if (!silent) {
+                                showToast(result.message)
+                            }
                         }
-                    }
 
-                    else -> Unit
+                        else -> Unit
+                    }
+                } finally {
+                    if (!silent) isSyncingBookmarks = false
                 }
-            } finally {
-                if (!silent) isSyncingBookmarks = false
             }
         }
         if (silent) {
-            autoSyncJob?.cancel()
-            autoSyncJob = job
+            autoSyncJobRef.value = job
         }
     }
 
@@ -272,32 +315,35 @@ fun BrowserApp(
         }
         if (isSyncingBookmarks) return
 
+        autoSyncJobRef.value?.cancel()
         coroutineScope.launch {
-            isSyncingBookmarks = true
-            try {
-                when (val result = BookmarkSyncClient.pullBookmarks(currentConfig)) {
-                    is BookmarkSyncResult.Pulled -> {
-                        val payload = result.payload
-                        if (payload.updatedAt == 0L && payload.bookmarks.isEmpty()) {
-                            showToast("云端暂无书签数据")
-                        } else {
-                            bookmarks = storage.replaceBookmarksFromCloud(
-                                remoteBookmarks = payload.bookmarks,
-                                remoteUpdatedAt = payload.updatedAt,
-                            )
-                            syncConfig = storage.updateLastSyncedAt(result.syncedAt)
-                            showToast("已从云端恢复 ${bookmarks.size} 条书签")
+            syncMutex.withLock {
+                isSyncingBookmarks = true
+                try {
+                    when (val result = BookmarkSyncClient.pullBookmarks(currentConfig)) {
+                        is BookmarkSyncResult.Pulled -> {
+                            val payload = result.payload
+                            if (payload.updatedAt == 0L && payload.bookmarks.isEmpty()) {
+                                showToast("云端暂无书签数据")
+                            } else {
+                                bookmarks = storage.replaceBookmarksFromCloud(
+                                    remoteBookmarks = payload.bookmarks,
+                                    remoteUpdatedAt = payload.updatedAt,
+                                )
+                                syncConfig = storage.updateLastSyncedAt(result.syncedAt)
+                                showToast("已从云端恢复 ${bookmarks.size} 条书签")
+                            }
                         }
-                    }
 
-                    is BookmarkSyncResult.Error -> {
-                        showToast(result.message)
-                    }
+                        is BookmarkSyncResult.Error -> {
+                            showToast(result.message)
+                        }
 
-                    else -> Unit
+                        else -> Unit
+                    }
+                } finally {
+                    isSyncingBookmarks = false
                 }
-            } finally {
-                isSyncingBookmarks = false
             }
         }
     }
@@ -311,33 +357,40 @@ fun BrowserApp(
     LaunchedEffect(Unit) {
         val initialConfig = syncConfig
         if (initialConfig.isConfigured && initialConfig.autoSync) {
-            when (
-                val result = BookmarkSyncClient.smartSync(
-                    config = initialConfig,
-                    localBookmarks = storage.getBookmarks(),
-                    localUpdatedAt = storage.getBookmarksUpdatedAt(),
-                )
-            ) {
-                is BookmarkSyncResult.Pulled -> {
-                    if (result.payload.updatedAt > 0L) {
-                        bookmarks = storage.replaceBookmarksFromCloud(
-                            remoteBookmarks = result.payload.bookmarks,
-                            remoteUpdatedAt = result.payload.updatedAt,
-                        )
-                        syncConfig = storage.updateLastSyncedAt(result.syncedAt)
-                        showToast("已自动同步云端书签")
+            syncMutex.withLock {
+                val snapshotUpdatedAt = storage.getBookmarksUpdatedAt()
+                val snapshotBookmarks = storage.getBookmarks()
+                when (
+                    val result = BookmarkSyncClient.smartSync(
+                        config = initialConfig,
+                        localBookmarks = snapshotBookmarks,
+                        localUpdatedAt = snapshotUpdatedAt,
+                    )
+                ) {
+                    is BookmarkSyncResult.Pulled -> {
+                        val payload = result.payload
+                        val hasCloudData = payload.updatedAt > 0L || payload.bookmarks.isNotEmpty()
+                        // 仅当拉取期间本地未被用户修改时才覆盖，避免丢失刚做的编辑
+                        if (hasCloudData && storage.getBookmarksUpdatedAt() == snapshotUpdatedAt) {
+                            bookmarks = storage.replaceBookmarksFromCloud(
+                                remoteBookmarks = payload.bookmarks,
+                                remoteUpdatedAt = payload.updatedAt,
+                            )
+                            syncConfig = storage.updateLastSyncedAt(result.syncedAt)
+                            showToast("已自动同步云端书签")
+                        }
                     }
-                }
 
-                is BookmarkSyncResult.Pushed -> {
-                    syncConfig = storage.updateLastSyncedAt(result.syncedAt)
-                }
+                    is BookmarkSyncResult.Pushed -> {
+                        syncConfig = storage.updateLastSyncedAt(result.syncedAt)
+                    }
 
-                is BookmarkSyncResult.UpToDate -> {
-                    syncConfig = storage.updateLastSyncedAt(result.syncedAt)
-                }
+                    is BookmarkSyncResult.UpToDate -> {
+                        syncConfig = storage.updateLastSyncedAt(result.syncedAt)
+                    }
 
-                is BookmarkSyncResult.Error -> Unit
+                    is BookmarkSyncResult.Error -> Unit
+                }
             }
         }
     }
@@ -345,6 +398,20 @@ fun BrowserApp(
     LaunchedEffect(toastEvents) {
         toastEvents.collect { msg ->
             showToast(msg)
+        }
+    }
+
+    LaunchedEffect(downloadController) {
+        downloadController.toastMessages.collect { msg ->
+            showToast(msg)
+        }
+    }
+
+    LaunchedEffect(openDownloadsEvents) {
+        openDownloadsEvents.collect {
+            clearAllInputFocus()
+            showMenuSheet = false
+            activeOverlay = BrowserOverlay.Downloads
         }
     }
 
@@ -384,20 +451,17 @@ fun BrowserApp(
         isEditingAddress = false
     }
 
+    val hasActiveOverlay = activeOverlay != BrowserOverlay.None
     val shouldInterceptBack =
         showMenuSheet ||
-            showHistory ||
-            showSettings ||
-            showTabManager ||
+            hasActiveOverlay ||
             isEditingAddress ||
             !activeTab.isHomePage
 
     BackHandler(enabled = shouldInterceptBack) {
         when {
             showMenuSheet -> showMenuSheet = false
-            showHistory -> showHistory = false
-            showSettings -> showSettings = false
-            showTabManager -> showTabManager = false
+            hasActiveOverlay -> activeOverlay = BrowserOverlay.None
             isEditingAddress -> isEditingAddress = false
             activeTab.canGoBack -> tabManager.goBack(activeTab)
             !activeTab.isHomePage -> tabManager.navigateHome(activeTab)
@@ -413,9 +477,7 @@ fun BrowserApp(
             !hiddenByScroll
     val showFloatingCapsule =
         bottomBarStyle == BottomBarStyle.FLOATING &&
-            !showTabManager &&
-            !showHistory &&
-            !showSettings &&
+            !hasActiveOverlay &&
             !isEditingAddress &&
             !isImeVisible &&
             !hiddenByScroll
@@ -426,7 +488,6 @@ fun BrowserApp(
             .background(BrowserColors.Background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Restrained fade + subtle scale transition between Home, Webpage, and Tabs
             AnimatedContent(
                 targetState = activeTab.id to activeTab.isHomePage,
                 transitionSpec = {
@@ -484,8 +545,6 @@ fun BrowserApp(
                             barSnapshot.title = liveTitle
                         }
                         barSnapshot.url = tab.url
-                        barSnapshot.isBookmarked = tab.url.isNotBlank() &&
-                            bookmarks.any { UrlUtils.isSamePageOrHost(it.url, tab.url) }
                         barSnapshot.isDesktopMode = tab.isDesktopMode
                         barSnapshot.isIncognito = tab.isIncognito
                     }
@@ -498,11 +557,10 @@ fun BrowserApp(
                             isLoading = if (isLiveWebTab) tab.isLoading else false,
                             isIncognito = barSnapshot.isIncognito,
                             isDesktopMode = barSnapshot.isDesktopMode,
-                            isBookmarked = barSnapshot.isBookmarked,
                             isEditing = isEditingAddress && isLiveWebTab && tab.id == activeTab.id,
                             onStartEditing = { isEditingAddress = true },
                             onStopEditing = { isEditingAddress = false },
-                            onToggleBookmark = ::openQuickBookmarkEditor,
+                            onRefreshClick = { tabManager.reloadOrStop(tab) },
                             onSubmit = { input ->
                                 val targetUrl = UrlUtils.resolveInputToUrl(input, searchEngine)
                                 if (targetUrl.isNotBlank()) {
@@ -515,6 +573,7 @@ fun BrowserApp(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .clipToBounds()
                                 .imePadding()
                         ) {
                             val pageVersion = tab.activePageVersion
@@ -529,7 +588,6 @@ fun BrowserApp(
                                     }
                                 },
                                 update = { container ->
-                                    // Trigger container sync whenever the active entry in tab.pageStack changes.
                                     pageVersion.let {
                                         tabManager.syncTabWebViewsToContainer(
                                             tab = tab,
@@ -543,6 +601,16 @@ fun BrowserApp(
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             )
+
+                            if (isLiveWebTab && tab.id == activeTab.id) {
+                                PullToRefreshIndicator(
+                                    pullDistancePx = tabManager.pullRefreshDistancePx,
+                                    thresholdPx = tabManager.pullRefreshThresholdPx,
+                                    isDragging = tabManager.isPullRefreshDragging,
+                                    triggerEpoch = tabManager.pullRefreshTriggerEpoch,
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                )
+                            }
 
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = isEditingAddress && tab.id == activeTab.id,
@@ -578,17 +646,21 @@ fun BrowserApp(
                 TraditionalBottomBar(
                     canGoBack = activeTab.canGoBack,
                     canGoForward = activeTab.canGoForward,
-                    canRefresh = !activeTab.isHomePage,
-                    isLoading = activeTab.isLoading,
                     tabCount = tabManager.currentModeTabCount,
                     onBackClick = { tabManager.goBack(activeTab) },
                     onForwardClick = { tabManager.goForward(activeTab) },
-                    onMenuClick = { showMenuSheet = true },
+                    onNewTabClick = {
+                        clearAllInputFocus()
+                        tabManager.createNewTab(
+                            switchToNew = true,
+                            incognito = activeTab.isIncognito,
+                        )
+                    },
                     onTabsClick = {
                         tabManager.captureActiveTabThumbnail()
-                        showTabManager = true
+                        activeOverlay = BrowserOverlay.TabManager
                     },
-                    onRefreshClick = { tabManager.reloadOrStop(activeTab) },
+                    onMenuClick = { showMenuSheet = true },
                 )
             }
         }
@@ -610,23 +682,27 @@ fun BrowserApp(
             FloatingCapsuleBar(
                 canGoBack = activeTab.canGoBack,
                 canGoForward = activeTab.canGoForward,
-                canRefresh = !activeTab.isHomePage,
-                isLoading = activeTab.isLoading,
                 tabCount = tabManager.currentModeTabCount,
                 transparency = capsuleTransparency,
                 onBackClick = { tabManager.goBack(activeTab) },
                 onForwardClick = { tabManager.goForward(activeTab) },
-                onMenuClick = { showMenuSheet = true },
+                onNewTabClick = {
+                    clearAllInputFocus()
+                    tabManager.createNewTab(
+                        switchToNew = true,
+                        incognito = activeTab.isIncognito,
+                    )
+                },
                 onTabsClick = {
                     tabManager.captureActiveTabThumbnail()
-                    showTabManager = true
+                    activeOverlay = BrowserOverlay.TabManager
                 },
-                onRefreshClick = { tabManager.reloadOrStop(activeTab) },
+                onMenuClick = { showMenuSheet = true },
             )
         }
 
         AnimatedVisibility(
-            visible = showTabManager,
+            visible = activeOverlay == BrowserOverlay.TabManager,
             enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
                 scaleIn(initialScale = 0.96f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
             exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
@@ -655,24 +731,27 @@ fun BrowserApp(
                                 )
                             }
                         }
-                        showTabManager = false
+                        activeOverlay = BrowserOverlay.None
                     }
                 },
                 onNewTab = { incognito -> tabManager.createNewTab(switchToNew = true, incognito = incognito) },
                 onCloseAll = { incognito -> tabManager.closeAllTabs(incognito) },
-                onDismiss = { showTabManager = false },
+                onDismiss = { activeOverlay = BrowserOverlay.None },
             )
         }
 
         AnimatedVisibility(
-            visible = showHistory,
+            visible = activeOverlay == BrowserOverlay.History,
             enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
             exit = fadeOut(tween(140, easing = FastOutSlowInEasing)),
             modifier = Modifier.fillMaxSize(),
         ) {
             HistoryScreen(
                 history = history,
-                onOpenUrl = { url -> tabManager.loadUrl(activeTab, url) },
+                onOpenUrl = { url ->
+                    activeOverlay = BrowserOverlay.None
+                    tabManager.loadUrl(activeTab, url)
+                },
                 onDeleteItem = { item ->
                     history = storage.removeHistoryItem(item.id)
                 },
@@ -681,12 +760,52 @@ fun BrowserApp(
                     tabManager.clearWebViewNavigationHistory()
                     showToast("已清除历史记录")
                 },
-                onDismiss = { showHistory = false },
+                onDismiss = { activeOverlay = BrowserOverlay.None },
             )
         }
 
         AnimatedVisibility(
-            visible = showSettings,
+            visible = activeOverlay == BrowserOverlay.Downloads,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(140, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DownloadsScreen(
+                downloads = downloads,
+                onOpenFile = { record ->
+                    downloadController.openDownloadedFile(
+                        context = context,
+                        record = record,
+                        onMessage = ::showToast,
+                    )
+                },
+                getPauseWarningMessage = { record ->
+                    downloadController.getPauseWarningMessage(record)
+                },
+                onPauseDownload = { record ->
+                    downloadController.pauseDownload(record.recordId)
+                },
+                onResumeDownload = { record ->
+                    downloadController.resumeDownload(record.recordId)
+                },
+                onCancelDownload = { record ->
+                    downloadController.cancelDownload(record.recordId)
+                },
+                onRedownload = { record ->
+                    downloadController.redownload(record.recordId)
+                },
+                onRenameDownload = { record, newName ->
+                    downloadController.renameRecord(record.recordId, newName)
+                },
+                onDeleteDownload = { record ->
+                    downloadController.deleteRecord(record.recordId)
+                },
+                onDismiss = { activeOverlay = BrowserOverlay.None },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = activeOverlay == BrowserOverlay.Settings,
             enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
             exit = fadeOut(tween(140, easing = FastOutSlowInEasing)),
             modifier = Modifier.fillMaxSize(),
@@ -713,7 +832,9 @@ fun BrowserApp(
                 },
                 onCapsuleTransparencyChange = { value ->
                     capsuleTransparency = value
-                    storage.saveCapsuleTransparency(value)
+                },
+                onCapsuleTransparencyChangeFinished = {
+                    storage.saveCapsuleTransparency(capsuleTransparency)
                 },
                 onSaveSyncConfig = { endpoint, token ->
                     syncConfig = storage.saveBookmarkSyncConfig(
@@ -725,7 +846,7 @@ fun BrowserApp(
                     showToast("已保存云同步配置")
                 },
                 onClearSyncConfig = {
-                    autoSyncJob?.cancel()
+                    autoSyncJobRef.value?.cancel()
                     syncConfig = storage.saveBookmarkSyncConfig(BookmarkSyncConfig())
                     showToast("已清除云同步配置")
                 },
@@ -749,9 +870,29 @@ fun BrowserApp(
                     history = storage.clearHistory()
                     tabManager.clearAllBrowsingData()
                 },
-                onDismiss = { showSettings = false },
+                onDismiss = { activeOverlay = BrowserOverlay.None },
             )
         }
+
+        val downloadToastBottomPadding = if (showFloatingCapsule || showTraditionalBar) {
+            navBarBottom + 78.dp
+        } else {
+            navBarBottom + 24.dp
+        }
+
+        DownloadFeedbackHost(
+            downloadController = downloadController,
+            onOpenDownloads = {
+                clearAllInputFocus()
+                showMenuSheet = false
+                activeOverlay = BrowserOverlay.Downloads
+            },
+            bannerEnabled = activeOverlay != BrowserOverlay.Downloads,
+            bannerModifier = Modifier
+                .align(Alignment.BottomCenter)
+                .imePadding()
+                .padding(bottom = downloadToastBottomPadding),
+        )
     }
 
     if (showMenuSheet) {
@@ -761,43 +902,39 @@ fun BrowserApp(
             isOnWebPage = !activeTab.isHomePage && currentUrl.isNotBlank(),
             isBookmarked = matchedBookmark != null,
             isDesktopMode = activeTab.isDesktopMode,
-            isIncognito = activeTab.isIncognito,
-            historyCount = history.size,
             onDismiss = { showMenuSheet = false },
-            onToggleBookmark = ::openQuickBookmarkEditor,
-            onCopyLink = {
-                if (currentUrl.isNotBlank()) {
-                    val clipboard =
-                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("url", currentUrl))
-                    showToast("已复制链接")
-                }
-            },
-            onShareLink = {
-                if (currentUrl.isNotBlank()) {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, activeTab.addressBarTitle)
-                        putExtra(Intent.EXTRA_TEXT, currentUrl)
-                    }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(shareIntent, "分享链接"))
-                    }.onFailure {
-                        showToast("无法调起系统分享")
-                    }
-                }
-            },
             onGoHome = { tabManager.navigateHome(activeTab) },
             onOpenHistory = {
                 clearAllInputFocus()
-                showHistory = true
+                activeOverlay = BrowserOverlay.History
+            },
+            onOpenDownloads = {
+                clearAllInputFocus()
+                activeOverlay = BrowserOverlay.Downloads
             },
             onOpenSettings = {
                 clearAllInputFocus()
-                showSettings = true
+                activeOverlay = BrowserOverlay.Settings
             },
+            onToggleBookmark = ::openQuickBookmarkEditor,
             onToggleDesktopMode = { tabManager.toggleDesktopMode(activeTab) },
-            onToggleIncognito = { tabManager.toggleIncognitoMode() },
+            onDeleteData = { showClearDataDialog = true },
+            onExitApp = onExitApp,
+        )
+    }
+
+    if (showClearDataDialog) {
+        BrowserConfirmDialog(
+            title = "删除浏览数据",
+            message = "将同时清除浏览历史记录、登录凭证（Cookie 与站点数据）及网页缓存，确定继续吗？",
+            confirmText = "删除",
+            isDestructive = true,
+            onConfirm = {
+                history = storage.clearHistory()
+                tabManager.clearAllBrowsingData()
+                showClearDataDialog = false
+            },
+            onDismiss = { showClearDataDialog = false },
         )
     }
 

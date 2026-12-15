@@ -164,38 +164,6 @@ object BrowserIcons {
         }
     }
 
-    val StarOutline: ImageVector by lazy {
-        strokeIcon("StarOutline", strokeWidth = 1.8f) {
-            moveTo(12f, 3.2f)
-            lineTo(14.65f, 8.58f)
-            lineTo(20.6f, 9.44f)
-            lineTo(16.3f, 13.63f)
-            lineTo(17.31f, 19.55f)
-            lineTo(12f, 16.75f)
-            lineTo(6.69f, 19.55f)
-            lineTo(7.7f, 13.63f)
-            lineTo(3.4f, 9.44f)
-            lineTo(9.35f, 8.58f)
-            close()
-        }
-    }
-
-    val StarFilled: ImageVector by lazy {
-        fillIcon("StarFilled") {
-            moveTo(12f, 2.6f)
-            lineTo(14.9f, 8.48f)
-            lineTo(21.4f, 9.42f)
-            lineTo(16.7f, 14f)
-            lineTo(17.8f, 20.46f)
-            lineTo(12f, 17.4f)
-            lineTo(6.2f, 20.46f)
-            lineTo(7.3f, 14f)
-            lineTo(2.6f, 9.42f)
-            lineTo(9.1f, 8.48f)
-            close()
-        }
-    }
-
     val Incognito: ImageVector by lazy {
         strokeIcon("Incognito", strokeWidth = 1.8f) {
             moveTo(3f, 12f)
@@ -448,6 +416,94 @@ object BrowserIcons {
             arcTo(5.2f, 5.2f, 0f, false, false, 7.8f, 9.6f)
             arcTo(4.1f, 4.1f, 0f, false, false, 7.2f, 18.2f)
             close()
+        }
+    }
+
+    val Download: ImageVector by lazy {
+        strokeIcon("Download", strokeWidth = 1.8f) {
+            moveTo(12f, 4.5f)
+            verticalLineTo(14.8f)
+            moveTo(8.3f, 11.3f)
+            lineTo(12f, 15f)
+            lineTo(15.7f, 11.3f)
+            moveTo(5f, 16.5f)
+            verticalLineTo(18.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 6.5f, 20f)
+            horizontalLineTo(17.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 19f, 18.5f)
+            verticalLineTo(16.5f)
+        }
+    }
+
+    val Exit: ImageVector by lazy {
+        strokeIcon("Exit", strokeWidth = 1.8f) {
+            moveTo(13.5f, 5f)
+            horizontalLineTo(7f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 5.5f, 6.5f)
+            verticalLineTo(17.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 7f, 19f)
+            horizontalLineTo(13.5f)
+            moveTo(10.5f, 12f)
+            horizontalLineTo(19.5f)
+            moveTo(16.3f, 8.8f)
+            lineTo(19.5f, 12f)
+            lineTo(16.3f, 15.2f)
+        }
+    }
+
+    val Pause: ImageVector by lazy {
+        strokeIcon("Pause", strokeWidth = 2f) {
+            moveTo(9f, 5.5f)
+            verticalLineTo(18.5f)
+            moveTo(15f, 5.5f)
+            verticalLineTo(18.5f)
+        }
+    }
+
+    val Play: ImageVector by lazy {
+        strokeIcon("Play", strokeWidth = 1.8f) {
+            moveTo(8f, 5.5f)
+            lineTo(18.5f, 12f)
+            lineTo(8f, 18.5f)
+            close()
+        }
+    }
+
+    val FileDocument: ImageVector by lazy {
+        strokeIcon("FileDocument", strokeWidth = 1.7f) {
+            moveTo(7f, 3.5f)
+            horizontalLineTo(14f)
+            lineTo(18.5f, 8f)
+            verticalLineTo(19f)
+            arcTo(1.5f, 1.5f, 0f, false, true, 17f, 20.5f)
+            horizontalLineTo(7f)
+            arcTo(1.5f, 1.5f, 0f, false, true, 5.5f, 19f)
+            verticalLineTo(5f)
+            arcTo(1.5f, 1.5f, 0f, false, true, 7f, 3.5f)
+            close()
+            moveTo(14f, 3.5f)
+            verticalLineTo(8f)
+            horizontalLineTo(18.5f)
+            moveTo(9f, 12.5f)
+            horizontalLineTo(15f)
+            moveTo(9f, 16f)
+            horizontalLineTo(13.5f)
+        }
+    }
+
+    val Edit: ImageVector by lazy {
+        strokeIcon("Edit", strokeWidth = 1.8f) {
+            moveTo(4.5f, 19.5f)
+            lineTo(8.5f, 18.5f)
+            lineTo(18.8f, 8.2f)
+            arcTo(1.8f, 1.8f, 0f, false, false, 18.8f, 5.6f)
+            lineTo(18.4f, 5.2f)
+            arcTo(1.8f, 1.8f, 0f, false, false, 15.8f, 5.2f)
+            lineTo(5.5f, 15.5f)
+            lineTo(4.5f, 19.5f)
+            close()
+            moveTo(14.2f, 6.8f)
+            lineTo(17.2f, 9.8f)
         }
     }
 }

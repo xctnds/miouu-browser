@@ -21,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -53,15 +53,13 @@ import com.miouu.browser.ui.theme.BrowserTheme
 fun FloatingCapsuleBar(
     canGoBack: Boolean,
     canGoForward: Boolean,
-    canRefresh: Boolean,
-    isLoading: Boolean,
     tabCount: Int,
     transparency: Float,
     onBackClick: () -> Unit,
     onForwardClick: () -> Unit,
-    onMenuClick: () -> Unit,
+    onNewTabClick: () -> Unit,
     onTabsClick: () -> Unit,
-    onRefreshClick: () -> Unit,
+    onMenuClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bgAlpha = (1f - transparency).coerceIn(0.25f, 1f)
@@ -71,7 +69,7 @@ fun FloatingCapsuleBar(
     Box(
         modifier = modifier
             .padding(horizontal = 10.dp, vertical = 8.dp)
-            .drawBehind {
+            .drawWithCache {
                 val radius = size.height / 2f
                 val pillPath = Path().apply {
                     addRoundRect(
@@ -81,19 +79,36 @@ fun FloatingCapsuleBar(
                         )
                     )
                 }
-                // Draw soft ambient elevation ONLY outside the pill silhouette
-                clipPath(pillPath, clipOp = ClipOp.Difference) {
-                    val layers = listOf(
-                        Triple(1.5.dp.toPx(), 1.dp.toPx(), 0.045f * haloScale),
-                        Triple(3.5.dp.toPx(), 2.dp.toPx(), 0.028f * haloScale),
-                        Triple(6.dp.toPx(), 3.dp.toPx(), 0.014f * haloScale),
-                    )
-                    layers.forEach { (spread, yOffset, alpha) ->
+                val spread1 = 1.5.dp.toPx()
+                val yOffset1 = 1.dp.toPx()
+                val spread2 = 3.5.dp.toPx()
+                val yOffset2 = 2.dp.toPx()
+                val spread3 = 6.dp.toPx()
+                val yOffset3 = 3.dp.toPx()
+                val color1 = Color.Black.copy(alpha = 0.045f * haloScale)
+                val color2 = Color.Black.copy(alpha = 0.028f * haloScale)
+                val color3 = Color.Black.copy(alpha = 0.014f * haloScale)
+
+                onDrawBehind {
+                    // 仅在胶囊外部绘制柔和环境光晕，避免半透明背景透出灰影
+                    clipPath(pillPath, clipOp = ClipOp.Difference) {
                         drawRoundRect(
-                            color = Color.Black.copy(alpha = alpha),
-                            topLeft = Offset(-spread, -spread + yOffset),
-                            size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                            cornerRadius = CornerRadius(radius + spread, radius + spread),
+                            color = color1,
+                            topLeft = Offset(-spread1, -spread1 + yOffset1),
+                            size = Size(size.width + spread1 * 2f, size.height + spread1 * 2f),
+                            cornerRadius = CornerRadius(radius + spread1, radius + spread1),
+                        )
+                        drawRoundRect(
+                            color = color2,
+                            topLeft = Offset(-spread2, -spread2 + yOffset2),
+                            size = Size(size.width + spread2 * 2f, size.height + spread2 * 2f),
+                            cornerRadius = CornerRadius(radius + spread2, radius + spread2),
+                        )
+                        drawRoundRect(
+                            color = color3,
+                            topLeft = Offset(-spread3, -spread3 + yOffset3),
+                            size = Size(size.width + spread3 * 2f, size.height + spread3 * 2f),
+                            cornerRadius = CornerRadius(radius + spread3, radius + spread3),
                         )
                     }
                 }
@@ -139,12 +154,12 @@ fun FloatingCapsuleBar(
 
                 CapsuleIconButton(
                     enabled = true,
-                    contentDescription = "菜单",
-                    onClick = onMenuClick,
+                    contentDescription = "新增标签页",
+                    onClick = onNewTabClick,
                 ) {
                     Icon(
-                        imageVector = BrowserIcons.Menu,
-                        contentDescription = "菜单",
+                        imageVector = BrowserIcons.Add,
+                        contentDescription = "新增标签页",
                         tint = BrowserColors.TextPrimary,
                         modifier = Modifier.size(22.dp),
                     )
@@ -152,21 +167,21 @@ fun FloatingCapsuleBar(
 
                 CapsuleIconButton(
                     enabled = true,
-                    contentDescription = "页面管理器",
+                    contentDescription = "标签页管理",
                     onClick = onTabsClick,
                 ) {
                     TabCountIcon(count = tabCount)
                 }
 
                 CapsuleIconButton(
-                    enabled = canRefresh,
-                    contentDescription = if (isLoading) "停止加载" else "刷新",
-                    onClick = onRefreshClick,
+                    enabled = true,
+                    contentDescription = "菜单",
+                    onClick = onMenuClick,
                 ) {
                     Icon(
-                        imageVector = if (isLoading) BrowserIcons.Close else BrowserIcons.Refresh,
-                        contentDescription = if (isLoading) "停止加载" else "刷新",
-                        tint = if (canRefresh) BrowserColors.TextPrimary else BrowserColors.TextDisabled,
+                        imageVector = BrowserIcons.Menu,
+                        contentDescription = "菜单",
+                        tint = BrowserColors.TextPrimary,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -233,15 +248,13 @@ private fun FloatingCapsuleBarPreview() {
         FloatingCapsuleBar(
             canGoBack = true,
             canGoForward = true,
-            canRefresh = true,
-            isLoading = false,
             tabCount = 3,
             transparency = 0.25f,
             onBackClick = {},
             onForwardClick = {},
-            onMenuClick = {},
+            onNewTabClick = {},
             onTabsClick = {},
-            onRefreshClick = {},
+            onMenuClick = {},
         )
     }
 }

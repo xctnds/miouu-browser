@@ -24,6 +24,7 @@ internal class TabPageEntry(
     var internalBackSteps: Int = 0,
     var isInternalHistoryNavigating: Boolean = false,
     var isReloading: Boolean = false,
+    var localNetworkPromptedEpoch: Int = -1,
     var pausedAtMs: Long = 0L,
     var lastAccessTimeMs: Long = System.currentTimeMillis(),
 )
@@ -34,18 +35,15 @@ class BrowserTab(
     initialHomePage: Boolean = true,
     initialIncognito: Boolean = false,
 ) {
-    var webView: WebView? = null
     internal val pageStack = mutableListOf<TabPageEntry>()
     internal var currentPageIndex: Int = -1
     internal val activeEntry: TabPageEntry?
         get() = pageStack.getOrNull(currentPageIndex)
+    val webView: WebView?
+        get() = activeEntry?.webView
 
     var sourceBookmarkId: String? = null
     var navigationEpoch: Int = 0
-    internal var suspendedUrl: String = ""
-    internal var suspendedTitle: String = ""
-    internal var suspendedFaviconPath: String? = null
-    internal var suspendedThumbnail: ImageBitmap? = null
 
     var activePageVersion by mutableIntStateOf(0)
     var isHomePage by mutableStateOf(initialHomePage)

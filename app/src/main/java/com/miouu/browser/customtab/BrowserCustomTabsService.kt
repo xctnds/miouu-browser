@@ -2,7 +2,6 @@ package com.miouu.browser.customtab
 
 import android.net.Uri
 import android.os.Bundle
-import android.webkit.CookieManager
 import androidx.browser.customtabs.CustomTabsService
 import androidx.browser.customtabs.CustomTabsSessionToken
 
@@ -12,10 +11,7 @@ import androidx.browser.customtabs.CustomTabsSessionToken
  */
 class BrowserCustomTabsService : CustomTabsService() {
 
-    override fun warmup(flags: Long): Boolean {
-        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
-        return true
-    }
+    override fun warmup(flags: Long): Boolean = true
 
     override fun newSession(sessionToken: CustomTabsSessionToken): Boolean = true
 

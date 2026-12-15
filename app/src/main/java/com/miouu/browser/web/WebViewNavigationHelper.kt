@@ -1,22 +1,20 @@
 package com.miouu.browser.web
 
-import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.os.Environment
-import android.webkit.CookieManager
-import android.webkit.URLUtil
 import android.webkit.WebView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
+import com.miouu.browser.download.BrowserDownloadController
 import com.miouu.browser.util.UrlUtils
 
 /**
- * Helper utilities for WebView external scheme launches, DownloadManager downloads,
+ * Helper utilities for WebView external scheme launches, browser downloads,
  * and tab preview thumbnail capture.
  */
 internal object WebViewNavigationHelper {
@@ -30,15 +28,17 @@ internal object WebViewNavigationHelper {
         if (urlString.startsWith("intent://", ignoreCase = true)) {
             return runCatching {
                 val intent = Intent.parseUri(urlString, Intent.URI_INTENT_SCHEME).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                val packageManager = context.packageManager
-                if (intent.resolveActivity(packageManager) != null) {
+                try {
                     context.startActivity(intent)
                     true
-                } else {
+                } catch (_: ActivityNotFoundException) {
                     val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                    if (!fallbackUrl.isNullOrBlank() && UrlUtils.isWebUrl(fallbackUrl)) {
+                    if (!fallbackUrl.isNullOrBlank() && UrlUtils.isHttpOrHttpsUrl(fallbackUrl)) {
                         view?.loadUrl(fallbackUrl)
                         true
                     } else {
@@ -54,6 +54,7 @@ internal object WebViewNavigationHelper {
 
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, urlString.toUri()).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -66,43 +67,19 @@ internal object WebViewNavigationHelper {
 
     fun startDownload(
         context: Context,
-        url: String,
+        url: String?,
         userAgent: String?,
         contentDisposition: String?,
         mimetype: String?,
         onMessage: (String) -> Unit,
     ) {
-        if (!UrlUtils.isHttpOrHttpsUrl(url)) {
-            onMessage("暂不支持下载该类型链接")
-            return
-        }
-
-        runCatching {
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
-            val request = DownloadManager.Request(url.toUri()).apply {
-                setTitle(fileName)
-                setDescription("正在下载文件")
-                if (!mimetype.isNullOrBlank()) {
-                    setMimeType(mimetype)
-                }
-                val cookies = CookieManager.getInstance().getCookie(url)
-                if (!cookies.isNullOrBlank()) {
-                    addRequestHeader("Cookie", cookies)
-                }
-                if (!userAgent.isNullOrBlank()) {
-                    addRequestHeader("User-Agent", userAgent)
-                }
-                setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                )
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            }
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            onMessage("已开始下载：$fileName")
-        }.onFailure {
-            onMessage("下载启动失败")
-        }
+        BrowserDownloadController.getInstance(context).enqueueDownload(
+            url = url,
+            userAgent = userAgent,
+            contentDisposition = contentDisposition,
+            mimetype = mimetype,
+            onMessage = onMessage,
+        )
     }
 
     fun captureThumbnail(webView: WebView): ImageBitmap? {
