@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -67,18 +68,23 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miouu.browser.R
+import com.miouu.browser.data.rememberAddressSuggestions
 import com.miouu.browser.model.Bookmark
+import com.miouu.browser.model.HistoryItem
 import com.miouu.browser.model.SearchEngine
+import com.miouu.browser.ui.components.AddressSuggestionList
 import com.miouu.browser.ui.components.BookmarkEditorDialog
 import com.miouu.browser.ui.components.SiteFavicon
 import com.miouu.browser.ui.theme.BrowserColors
@@ -96,10 +102,12 @@ fun HomeScreen(
     onAddBookmark: (title: String, url: String) -> Unit,
     onUpdateBookmark: (bookmarkId: String, title: String, url: String) -> Unit,
     onDeleteBookmark: (Bookmark) -> Unit,
+    history: List<HistoryItem> = emptyList(),
     isTraditionalBottomBar: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    var query by remember { mutableStateOf("") }
+    var queryValue by remember { mutableStateOf(TextFieldValue("")) }
+    var showSuggestions by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var isEditingBookmarks by remember { mutableStateOf(false) }
     var bookmarkBeingEdited by remember { mutableStateOf<Bookmark?>(null) }
@@ -110,25 +118,47 @@ fun HomeScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
 
+    val suggestions = rememberAddressSuggestions(
+        query = queryValue.text,
+        searchEngine = searchEngine,
+        bookmarks = bookmarks,
+        history = history,
+        enabled = showSuggestions && queryValue.text.isNotBlank(),
+        maxTotal = 6,
+    )
+
     LaunchedEffect(bookmarks.isEmpty()) {
         if (bookmarks.isEmpty()) {
             isEditingBookmarks = false
         }
     }
 
-    BackHandler(enabled = isEditingBookmarks) {
-        isEditingBookmarks = false
+    val canDismissSuggestions = showSuggestions && suggestions.isNotEmpty()
+
+    BackHandler(enabled = isEditingBookmarks || canDismissSuggestions) {
+        if (isEditingBookmarks) {
+            isEditingBookmarks = false
+        } else {
+            showSuggestions = false
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
     }
 
-    fun submit() {
-        val trimmed = query.trim()
+    fun submitRaw(rawInput: String) {
+        val trimmed = rawInput.trim()
         if (trimmed.isNotEmpty()) {
             isEditingBookmarks = false
+            showSuggestions = false
             focusManager.clearFocus()
             keyboardController?.hide()
             onSubmitQuery(trimmed)
-            query = ""
+            queryValue = TextFieldValue("")
         }
+    }
+
+    fun submit() {
+        submitRaw(queryValue.text)
     }
 
     Box(
@@ -136,11 +166,14 @@ fun HomeScreen(
             .fillMaxSize()
             .background(BrowserColors.Background)
             .clickable(
-                enabled = isEditingBookmarks,
+                enabled = isEditingBookmarks || canDismissSuggestions,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
                 isEditingBookmarks = false
+                showSuggestions = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
             }
             .imePadding()
     ) {
@@ -218,15 +251,44 @@ fun HomeScreen(
                     }
 
                     HomeSearchBar(
-                        query = query,
-                        onQueryChange = {
+                        queryValue = queryValue,
+                        onQueryValueChange = { newValue ->
                             if (isEditingBookmarks) isEditingBookmarks = false
-                            query = it
+                            queryValue = newValue
+                            showSuggestions = newValue.text.isNotBlank()
+                        },
+                        onFocusChanged = { focused ->
+                            if (focused && queryValue.text.isNotBlank()) {
+                                showSuggestions = true
+                            }
                         },
                         searchEngine = searchEngine,
                         onSelectSearchEngine = onSelectSearchEngine,
                         onSubmit = ::submit,
                     )
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSuggestions && suggestions.isNotEmpty(),
+                        enter = fadeIn(tween(140)),
+                        exit = fadeOut(tween(100)),
+                    ) {
+                        AddressSuggestionList(
+                            suggestions = suggestions,
+                            query = queryValue.text,
+                            isCardStyle = true,
+                            onSuggestionClick = { suggestion ->
+                                submitRaw(suggestion.submitValue)
+                            },
+                            onFillClick = { fillText ->
+                                queryValue = TextFieldValue(
+                                    text = fillText,
+                                    selection = TextRange(fillText.length),
+                                )
+                                showSuggestions = true
+                            },
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(32.dp))
 
@@ -323,8 +385,9 @@ fun HomeScreen(
 
 @Composable
 private fun HomeSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    queryValue: TextFieldValue,
+    onQueryValueChange: (TextFieldValue) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     searchEngine: SearchEngine,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSubmit: () -> Unit,
@@ -422,7 +485,7 @@ private fun HomeSearchBar(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (query.isEmpty()) {
+                if (queryValue.text.isEmpty()) {
                     Text(
                         text = "搜索或输入网址 · ${searchEngine.displayName}",
                         color = BrowserColors.TextSecondary,
@@ -432,8 +495,8 @@ private fun HomeSearchBar(
                     )
                 }
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
+                    value = queryValue,
+                    onValueChange = onQueryValueChange,
                     singleLine = true,
                     textStyle = TextStyle(
                         color = BrowserColors.TextPrimary,
@@ -449,18 +512,20 @@ private fun HomeSearchBar(
                         onSearch = { onSubmit() },
                         onDone = { onSubmit() },
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { onFocusChanged(it.isFocused) },
                 )
             }
 
             AnimatedVisibility(
-                visible = query.isNotEmpty(),
+                visible = queryValue.text.isNotEmpty(),
                 enter = fadeIn(tween(140)),
                 exit = fadeOut(tween(100)),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = { onQueryChange("") },
+                        onClick = { onQueryValueChange(TextFieldValue("")) },
                         modifier = Modifier.size(34.dp),
                     ) {
                         Icon(

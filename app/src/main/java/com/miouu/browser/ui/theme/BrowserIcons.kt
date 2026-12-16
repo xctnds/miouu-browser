@@ -506,4 +506,25 @@ object BrowserIcons {
             lineTo(17.2f, 9.8f)
         }
     }
+
+    val Search: ImageVector by lazy {
+        strokeIcon("Search", strokeWidth = 1.9f) {
+            moveTo(11f, 4.5f)
+            arcTo(6.5f, 6.5f, 0f, true, false, 11f, 17.5f)
+            arcTo(6.5f, 6.5f, 0f, true, false, 11f, 4.5f)
+            close()
+            moveTo(15.8f, 15.8f)
+            lineTo(19.5f, 19.5f)
+        }
+    }
+
+    val ArrowUpLeft: ImageVector by lazy {
+        strokeIcon("ArrowUpLeft", strokeWidth = 1.85f) {
+            moveTo(17f, 17f)
+            lineTo(7.5f, 7.5f)
+            moveTo(7.5f, 15f)
+            lineTo(7.5f, 7.5f)
+            lineTo(15f, 7.5f)
+        }
+    }
 }

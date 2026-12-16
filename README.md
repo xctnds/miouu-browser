@@ -18,10 +18,11 @@
 
 ## 核心功能
 
-- **极简主页与搜索引擎**
+- **极简主页、搜索引擎与实时联想**
   - 主页搜索框上方展示 Miouu 品牌 Logo，开启无痕模式时自动隐藏 Logo 并切换为无痕状态提示。
   - 内置 **Google** 与 **Bing** 搜索引擎及官方矢量图标，支持一键切换。
   - 智能识别网址、域名、局域网/路由器地址、IP 地址与搜索关键词，并适配 Android 17 `ACCESS_LOCAL_NETWORK` 本地网络权限申请与自动重试。
+  - **地址栏与主页实时联想**：输入网址或搜索词时即时提供网址直达、本地书签与历史记录智能匹配（按站点图标与页面去重排序），以及基于当前搜索引擎（Google / Bing）的防抖在线搜索词联想与一键填入编辑。
 - **类 Chrome 极速前进/后退（零预加载）**
   - 开启系统 WebView 原生 **BFCache（往返缓存）**（10 分钟、10 页容量、保留前进缓存），结合单标签内**已打开页面历史实例栈**，解决带 `Cache-Control: no-store` 或校验页面在系统 WebView 中后退重新加载的问题。
   - 前台来回前进/后退瞬时恢复（保留滚动位置与 DOM 状态，不触发重新加载，不做未打开页面的预加载）；超过 **5 分钟 TTL** 或后台内存回收（`onTrimMemory`）后自动释放，单标签最多保留 5 个存活实例、全局最多 8 个 LRU 淘汰控制内存。
@@ -94,6 +95,7 @@ app/src/main/java/com/miouu/browser/
 │   ├── CustomTabActivity.kt         # 轻量外部链接 / Custom Tabs 浏览容器
 │   └── CustomTabConfig.kt           # Custom Tabs Intent 参数与菜单解析
 ├── data/
+│   ├── AddressSuggestionEngine.kt   # 地址栏本地书签/历史匹配与搜索引擎防抖联想客户端
 │   ├── BrowserStorage.kt            # 书签、历史记录、同步配置与偏好设置持久化
 │   └── BookmarkSyncClient.kt        # 书签云同步 HTTP 客户端
 ├── download/
@@ -105,7 +107,7 @@ app/src/main/java/com/miouu/browser/
 ├── ui/
 │   ├── BrowserApp.kt                # 应用主容器、互斥浮层路由、云同步防抖与状态协调
 │   ├── browser/                     # 主浏览器核心控件：AddressBar、FloatingCapsuleBar、TraditionalBottomBar、BrowserMenuSheet、TabManagerOverlay
-│   ├── components/                  # 跨页面通用组件：SiteFavicon、BookmarkEditorDialog、BrowserCommonUi、DownloadFeedbackOverlays、PullToRefreshIndicator
+│   ├── components/                  # 跨页面通用组件：AddressSuggestionList、SiteFavicon、BookmarkEditorDialog、BrowserCommonUi、DownloadFeedbackOverlays、PullToRefreshIndicator
 │   ├── home/HomeScreen.kt           # 极简主页、搜索栏与书签编辑网格
 │   ├── screens/                     # 独立全屏页面：HistoryScreen、DownloadsScreen、SettingsScreen
 │   └── theme/                       # 极简配色主题与内置矢量图标

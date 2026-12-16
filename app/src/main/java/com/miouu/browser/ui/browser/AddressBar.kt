@@ -59,13 +59,14 @@ fun AddressBar(
     isIncognito: Boolean,
     isDesktopMode: Boolean,
     isEditing: Boolean,
+    editValue: TextFieldValue,
+    onEditValueChange: (TextFieldValue) -> Unit,
     onStartEditing: () -> Unit,
     onStopEditing: () -> Unit,
     onRefreshClick: () -> Unit,
     onSubmit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var editValue by remember { mutableStateOf(TextFieldValue("")) }
     var wasEditing by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -73,12 +74,6 @@ fun AddressBar(
     LaunchedEffect(isEditing) {
         if (isEditing) {
             wasEditing = true
-            if (editValue.text != currentUrl) {
-                editValue = TextFieldValue(
-                    text = currentUrl,
-                    selection = TextRange(0, currentUrl.length),
-                )
-            }
             focusRequester.requestFocus()
             keyboardController?.show()
         } else if (wasEditing) {
@@ -149,7 +144,7 @@ fun AddressBar(
                             }
                             BasicTextField(
                                 value = editValue,
-                                onValueChange = { editValue = it },
+                                onValueChange = onEditValueChange,
                                 singleLine = true,
                                 textStyle = TextStyle(
                                     color = BrowserColors.TextPrimary,
@@ -173,7 +168,7 @@ fun AddressBar(
 
                         if (editValue.text.isNotEmpty()) {
                             IconButton(
-                                onClick = { editValue = TextFieldValue("") },
+                                onClick = { onEditValueChange(TextFieldValue("")) },
                                 modifier = Modifier.size(30.dp),
                             ) {
                                 Icon(
@@ -198,9 +193,11 @@ fun AddressBar(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clickable {
-                                    editValue = TextFieldValue(
-                                        text = currentUrl,
-                                        selection = TextRange(0, currentUrl.length),
+                                    onEditValueChange(
+                                        TextFieldValue(
+                                            text = currentUrl,
+                                            selection = TextRange(0, currentUrl.length),
+                                        )
                                     )
                                     onStartEditing()
                                 },
@@ -313,6 +310,8 @@ private fun AddressBarPreview() {
             isIncognito = false,
             isDesktopMode = false,
             isEditing = false,
+            editValue = TextFieldValue(""),
+            onEditValueChange = {},
             onStartEditing = {},
             onStopEditing = {},
             onRefreshClick = {},

@@ -51,6 +51,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -59,6 +61,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.miouu.browser.data.BookmarkSyncClient
 import com.miouu.browser.data.BookmarkSyncResult
 import com.miouu.browser.data.BrowserStorage
+import com.miouu.browser.data.rememberAddressSuggestions
 import com.miouu.browser.download.BrowserDownloadController
 import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
@@ -67,6 +70,7 @@ import com.miouu.browser.ui.browser.BrowserMenuSheet
 import com.miouu.browser.ui.browser.FloatingCapsuleBar
 import com.miouu.browser.ui.browser.TabManagerOverlay
 import com.miouu.browser.ui.browser.TraditionalBottomBar
+import com.miouu.browser.ui.components.AddressSuggestionList
 import com.miouu.browser.ui.components.BookmarkEditorDialog
 import com.miouu.browser.ui.components.BrowserConfirmDialog
 import com.miouu.browser.ui.components.DownloadFeedbackHost
@@ -534,11 +538,30 @@ fun BrowserApp(
                             showToast("已删除书签")
                             triggerAutoPushIfEnabled()
                         },
+                        history = history,
                         isTraditionalBottomBar = bottomBarStyle == BottomBarStyle.TRADITIONAL,
                     )
                 } else {
                     val isLiveWebTab = tab.id == tabId && !tab.isHomePage
+                    val isEditingThisBar = isEditingAddress && isLiveWebTab && tab.id == activeTab.id
                     val barSnapshot = remember { AddressBarSnapshot() }
+                    var addressEditValue by remember(tab.id) { mutableStateOf(TextFieldValue("")) }
+                    var hasEditedAddressInput by remember(tab.id) { mutableStateOf(false) }
+
+                    LaunchedEffect(isEditingThisBar) {
+                        if (!isEditingThisBar) {
+                            hasEditedAddressInput = false
+                        }
+                    }
+
+                    val addressSuggestions = rememberAddressSuggestions(
+                        query = addressEditValue.text,
+                        searchEngine = searchEngine,
+                        bookmarks = bookmarks,
+                        history = history,
+                        enabled = isEditingThisBar && hasEditedAddressInput,
+                    )
+
                     if (isLiveWebTab) {
                         val liveTitle = tab.addressBarTitle
                         if (liveTitle.isNotBlank() || tab.url.isBlank()) {
@@ -557,9 +580,22 @@ fun BrowserApp(
                             isLoading = if (isLiveWebTab) tab.isLoading else false,
                             isIncognito = barSnapshot.isIncognito,
                             isDesktopMode = barSnapshot.isDesktopMode,
-                            isEditing = isEditingAddress && isLiveWebTab && tab.id == activeTab.id,
-                            onStartEditing = { isEditingAddress = true },
-                            onStopEditing = { isEditingAddress = false },
+                            isEditing = isEditingThisBar,
+                            editValue = addressEditValue,
+                            onEditValueChange = { newValue ->
+                                if (isEditingThisBar && newValue.text != addressEditValue.text) {
+                                    hasEditedAddressInput = true
+                                }
+                                addressEditValue = newValue
+                            },
+                            onStartEditing = {
+                                hasEditedAddressInput = false
+                                isEditingAddress = true
+                            },
+                            onStopEditing = {
+                                hasEditedAddressInput = false
+                                isEditingAddress = false
+                            },
                             onRefreshClick = { tabManager.reloadOrStop(tab) },
                             onSubmit = { input ->
                                 val targetUrl = UrlUtils.resolveInputToUrl(input, searchEngine)
@@ -613,7 +649,7 @@ fun BrowserApp(
                             }
 
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = isEditingAddress && tab.id == activeTab.id,
+                                visible = isEditingThisBar,
                                 enter = fadeIn(tween(150)),
                                 exit = fadeOut(tween(120)),
                             ) {
@@ -624,8 +660,47 @@ fun BrowserApp(
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
-                                        ) { isEditingAddress = false }
-                                )
+                                        ) {
+                                            hasEditedAddressInput = false
+                                            isEditingAddress = false
+                                        }
+                                ) {
+                                    if (addressSuggestions.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                ) {},
+                                        ) {
+                                            AddressSuggestionList(
+                                                suggestions = addressSuggestions,
+                                                query = addressEditValue.text,
+                                                isCardStyle = false,
+                                                onSuggestionClick = { suggestion ->
+                                                    hasEditedAddressInput = false
+                                                    isEditingAddress = false
+                                                    val targetUrl = UrlUtils.resolveInputToUrl(
+                                                        suggestion.submitValue,
+                                                        searchEngine,
+                                                    )
+                                                    if (targetUrl.isNotBlank()) {
+                                                        tabManager.loadUrl(tab, targetUrl)
+                                                    }
+                                                },
+                                                onFillClick = { fillText ->
+                                                    addressEditValue = TextFieldValue(
+                                                        text = fillText,
+                                                        selection = TextRange(fillText.length),
+                                                    )
+                                                    hasEditedAddressInput = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

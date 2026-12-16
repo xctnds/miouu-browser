@@ -53,6 +53,39 @@ object UrlUtils {
         "re.jcg.cn",
     )
 
+    fun isDirectUrlInput(rawInput: String): Boolean {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return false
+
+        if (isHttpOrHttpsUrl(trimmed) ||
+            trimmed.startsWith("about:", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true)
+        ) {
+            return true
+        }
+
+        if (!trimmed.contains(" ")) {
+            if (LOCALHOST_OR_IP_REGEX.matches(trimmed)) {
+                return true
+            }
+            if (DOMAIN_LIKE_REGEX.matches(trimmed) || Patterns.WEB_URL.matcher(trimmed).matches()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun formatUrlForDisplay(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutScheme = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed.substring(8)
+            trimmed.startsWith("http://", ignoreCase = true) -> trimmed.substring(7)
+            else -> trimmed
+        }
+        return withoutScheme.trimEnd('/')
+    }
+
     /**
      * Resolves raw user input from the search/address bar into a navigable URL.
      * - Full URLs with scheme (http/https/about/file) are loaded directly.
