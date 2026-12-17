@@ -1,5 +1,6 @@
 package com.miouu.browser.download
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -92,6 +93,7 @@ class BrowserDownloadController private constructor(context: Context) {
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
+    private val openingRecordIds = ConcurrentHashMap.newKeySet<String>()
 
     init {
         reconcileInterruptedRecordsOnStartup()
@@ -525,6 +527,7 @@ class BrowserDownloadController private constructor(context: Context) {
         context: Context,
         record: BrowserDownloadRecord,
         onMessage: (String) -> Unit = { _toastMessages.tryEmit(it) },
+        onRequestInstallPermission: ((Intent) -> Unit)? = null,
     ) {
         if (record.status != BrowserDownloadStatus.SUCCESSFUL) {
             val message = when (record.status) {
@@ -536,9 +539,34 @@ class BrowserDownloadController private constructor(context: Context) {
             return
         }
 
-        when (val result = DownloadFileOpener.openFile(context, record)) {
-            is OpenFileResult.Opened -> Unit
-            is OpenFileResult.Error -> onMessage(result.message)
+        if (!openingRecordIds.add(record.recordId)) return
+
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                when (val result = DownloadFileOpener.openFile(context, record)) {
+                    is OpenFileResult.Opened -> Unit
+                    is OpenFileResult.NeedInstallPermission -> {
+                        onMessage(result.message)
+                        if (onRequestInstallPermission != null) {
+                            onRequestInstallPermission(result.settingsIntent)
+                        } else {
+                            val fallbackIntent = Intent(result.settingsIntent).apply {
+                                if (context !is Activity) {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            }
+                            runCatching { context.startActivity(fallbackIntent) }
+                                .onFailure {
+                                    onMessage("无法打开安装未知应用权限设置，请在系统设置中手动开启")
+                                }
+                        }
+                    }
+
+                    is OpenFileResult.Error -> onMessage(result.message)
+                }
+            } finally {
+                openingRecordIds.remove(record.recordId)
+            }
         }
     }
 
@@ -889,7 +917,7 @@ class BrowserDownloadController private constructor(context: Context) {
         mimeType: String?,
     ): PublishedFile? {
         val safeName = sanitizeFileName(fileName)
-        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val resolvedMime = DownloadFileOpener.resolvePublishMimeType(safeName, mimeType)
         val resolver = appContext.contentResolver
 
         val values = ContentValues().apply {

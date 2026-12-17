@@ -6,6 +6,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -65,6 +67,7 @@ import com.miouu.browser.data.rememberAddressSuggestions
 import com.miouu.browser.download.BrowserDownloadController
 import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
+import com.miouu.browser.model.BrowserDownloadRecord
 import com.miouu.browser.ui.browser.AddressBar
 import com.miouu.browser.ui.browser.BrowserMenuSheet
 import com.miouu.browser.ui.browser.FloatingCapsuleBar
@@ -162,6 +165,7 @@ fun BrowserApp(
     var showMenuSheet by remember { mutableStateOf(false) }
     var activeOverlay by remember { mutableStateOf<BrowserOverlay>(BrowserOverlay.None) }
     val downloads by downloadController.downloads.collectAsState()
+    var pendingInstallRecord by remember { mutableStateOf<BrowserDownloadRecord?>(null) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var quickBookmarkDraft by remember { mutableStateOf<QuickBookmarkDraft?>(null) }
 
@@ -230,6 +234,20 @@ fun BrowserApp(
             showAction()
         } else {
             mainHandler.post(showAction)
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val pending = pendingInstallRecord
+        pendingInstallRecord = null
+        if (pending != null && context.packageManager.canRequestPackageInstalls()) {
+            downloadController.openDownloadedFile(
+                context = context,
+                record = pending,
+                onMessage = ::showToast,
+            )
         }
     }
 
@@ -852,6 +870,15 @@ fun BrowserApp(
                         context = context,
                         record = record,
                         onMessage = ::showToast,
+                        onRequestInstallPermission = { settingsIntent ->
+                            pendingInstallRecord = record
+                            runCatching {
+                                installPermissionLauncher.launch(settingsIntent)
+                            }.onFailure {
+                                pendingInstallRecord = null
+                                showToast("无法打开安装未知应用权限设置，请在系统设置中手动开启")
+                            }
+                        },
                     )
                 },
                 getPauseWarningMessage = { record ->

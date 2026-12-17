@@ -6,4 +6,7 @@
     <files-path
         name="internal_completed_downloads"
         path="completed_downloads/" />
+    <cache-path
+        name="apk_install_cache"
+        path="apk_install/" />
 </paths>
