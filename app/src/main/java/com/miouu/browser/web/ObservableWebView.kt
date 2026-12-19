@@ -11,6 +11,11 @@ import kotlin.math.abs
  * 1. Content scroll deltas and single-finger vertical swipe gestures for auto-hiding the bottom bar.
  * 2. Top-of-page pull-down-to-refresh gestures while suppressing bottom-bar hide gestures during
  *    an active pull-to-refresh drag (including sliding back up to cancel).
+ *
+ * Uses an on-demand `evaluateJavascript` DOM hit-test on `ACTION_DOWN` (when the outer WebView is
+ * at the top) to avoid triggering pull-to-refresh when dragging inside a scrolled inner container,
+ * `overscroll-behavior-y: contain/none` scope, shadow root, or iframe — without registering any
+ * persistent JS bridge or listener, preserving Chromium WebView BFCache eligibility.
  */
 internal class ObservableWebView(context: Context) : WebView(context) {
     var onVerticalScrollChanged: ((scrollY: Int, deltaY: Int) -> Unit)? = null
@@ -30,10 +35,17 @@ internal class ObservableWebView(context: Context) : WebView(context) {
     private var cumulativeDragX = 0f
     private var cumulativeDragY = 0f
     private var ignoreGesture = false
-    private var canStartPullRefresh = false
+    private var pullRefreshGate = PullRefreshGate.BLOCKED
+    private var touchGestureId = 0
     private var isPullRefreshing = false
     private var hasSentCancelToSuper = false
     private var pullDistancePx = 0f
+
+    private enum class PullRefreshGate {
+        BLOCKED,
+        PENDING,
+        ALLOWED,
+    }
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
@@ -64,15 +76,30 @@ internal class ObservableWebView(context: Context) : WebView(context) {
                 cumulativeDragX = 0f
                 cumulativeDragY = 0f
                 ignoreGesture = false
-                canStartPullRefresh = (scrollY <= 1 && !canScrollVertically(-1))
                 isPullRefreshing = false
                 hasSentCancelToSuper = false
                 pullDistancePx = 0f
+                val gestureId = ++touchGestureId
+                val nativeCanStart =
+                    onPullRefreshMove != null && scrollY <= 1 && !canScrollVertically(-1)
+                if (!nativeCanStart) {
+                    pullRefreshGate = PullRefreshGate.BLOCKED
+                } else if (!settings.javaScriptEnabled || width <= 0 || height <= 0) {
+                    pullRefreshGate = PullRefreshGate.ALLOWED
+                } else {
+                    pullRefreshGate = PullRefreshGate.PENDING
+                    probeCanPullRefresh(
+                        gestureId = gestureId,
+                        normX = downX / width.toFloat(),
+                        normY = downY / height.toFloat(),
+                    )
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 ignoreGesture = true
-                canStartPullRefresh = false
+                touchGestureId++
+                pullRefreshGate = PullRefreshGate.BLOCKED
                 cumulativeDragX = 0f
                 cumulativeDragY = 0f
                 if (isPullRefreshing) {
@@ -108,22 +135,24 @@ internal class ObservableWebView(context: Context) : WebView(context) {
                             return true
                         }
 
-                        if (canStartPullRefresh && onPullRefreshMove != null) {
+                        if (pullRefreshGate != PullRefreshGate.BLOCKED && onPullRefreshMove != null) {
                             if (scrollY > 1 || canScrollVertically(-1)) {
-                                canStartPullRefresh = false
+                                pullRefreshGate = PullRefreshGate.BLOCKED
                             } else {
                                 val totalDx = x - downX
                                 val totalDyDown = y - downY
                                 when {
                                     totalDyDown < -touchSlop -> {
-                                        canStartPullRefresh = false
+                                        pullRefreshGate = PullRefreshGate.BLOCKED
                                     }
 
                                     abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDyDown) * 1.15f -> {
-                                        canStartPullRefresh = false
+                                        pullRefreshGate = PullRefreshGate.BLOCKED
                                     }
 
-                                    totalDyDown > touchSlop * 1.15f && totalDyDown > abs(totalDx) * 1.35f -> {
+                                    pullRefreshGate == PullRefreshGate.ALLOWED &&
+                                        totalDyDown > touchSlop * 1.15f &&
+                                        totalDyDown > abs(totalDx) * 1.35f -> {
                                         isPullRefreshing = true
                                         hasSentCancelToSuper = true
                                         pullDistancePx = (totalDyDown - touchSlop).coerceAtLeast(0f)
@@ -191,14 +220,159 @@ internal class ObservableWebView(context: Context) : WebView(context) {
         return super.dispatchTouchEvent(ev)
     }
 
+    private fun probeCanPullRefresh(gestureId: Int, normX: Float, normY: Float) {
+        val nx = normX.coerceIn(0f, 0.9999f)
+        val ny = normY.coerceIn(0f, 0.9999f)
+        val script = buildPullRefreshProbeJs(nx, ny)
+        try {
+            evaluateJavascript(script) { rawResult ->
+                if (gestureId != touchGestureId ||
+                    pullRefreshGate != PullRefreshGate.PENDING ||
+                    !isAttachedToWindow ||
+                    onPullRefreshMove == null
+                ) {
+                    return@evaluateJavascript
+                }
+                val allowed = rawResult == "true" &&
+                    scrollY <= 1 &&
+                    !canScrollVertically(-1)
+                pullRefreshGate = if (allowed) {
+                    PullRefreshGate.ALLOWED
+                } else {
+                    PullRefreshGate.BLOCKED
+                }
+            }
+        } catch (_: Throwable) {
+            if (gestureId == touchGestureId && pullRefreshGate == PullRefreshGate.PENDING) {
+                pullRefreshGate = PullRefreshGate.BLOCKED
+            }
+        }
+    }
+
     private fun resetTouchTracking() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        touchGestureId++
         cumulativeDragX = 0f
         cumulativeDragY = 0f
         ignoreGesture = false
-        canStartPullRefresh = false
+        pullRefreshGate = PullRefreshGate.BLOCKED
         isPullRefreshing = false
         hasSentCancelToSuper = false
         pullDistancePx = 0f
+    }
+
+    private companion object {
+        fun buildPullRefreshProbeJs(normX: Float, normY: Float): String {
+            return """
+                (function() {
+                    try {
+                        var vv = window.visualViewport;
+                        var vx = vv ? (vv.offsetLeft + $normX * vv.width) : ($normX * window.innerWidth);
+                        var vy = vv ? (vv.offsetTop + $normY * vv.height) : ($normY * window.innerHeight);
+
+                        function isOverscrollBlocked(obY) {
+                            return obY === 'contain' || obY === 'none';
+                        }
+
+                        function checkRoot(win, doc) {
+                            if (win.scrollY > 1) return false;
+                            var se = doc.scrollingElement;
+                            if (se && se.scrollTop > 1) return false;
+                            var docEl = doc.documentElement;
+                            if (docEl) {
+                                if (docEl.scrollTop > 1) return false;
+                                var rootCs = win.getComputedStyle(docEl);
+                                if (rootCs && isOverscrollBlocked(rootCs.overscrollBehaviorY)) return false;
+                            }
+                            var body = doc.body;
+                            if (body) {
+                                if (body.scrollTop > 1) return false;
+                                var bodyCs = win.getComputedStyle(body);
+                                if (bodyCs && isOverscrollBlocked(bodyCs.overscrollBehaviorY)) return false;
+                            }
+                            return true;
+                        }
+
+                        function checkAncestors(startEl, win) {
+                            var cur = startEl;
+                            while (cur && cur.nodeType === 1) {
+                                var cs = win.getComputedStyle(cur);
+                                if (cs) {
+                                    var ovY = cs.overflowY;
+                                    var isScrollContainer =
+                                        ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay';
+                                    if (isScrollContainer && cur.scrollHeight > cur.clientHeight + 1) {
+                                        if (isOverscrollBlocked(cs.overscrollBehaviorY)) return false;
+                                        var isColRev = cs.flexDirection === 'column-reverse';
+                                        var canScrollUp = (isColRev && cur.scrollTop <= 0)
+                                            ? (-cur.scrollTop + cur.clientHeight < cur.scrollHeight - 1)
+                                            : (cur.scrollTop > 1);
+                                        if (canScrollUp) return false;
+                                    }
+                                }
+                                var next = cur.assignedSlot || cur.parentElement;
+                                if (!next && cur.getRootNode) {
+                                    var rn = cur.getRootNode();
+                                    if (rn && rn.host) next = rn.host;
+                                }
+                                cur = next;
+                            }
+                            return true;
+                        }
+
+                        var curDoc = document;
+                        var curWin = window;
+                        var cx = vx;
+                        var cy = vy;
+                        for (var depth = 0; depth < 6; depth++) {
+                            if (!checkRoot(curWin, curDoc)) return false;
+                            var el = curDoc.elementFromPoint(cx, cy);
+                            if (!el) return true;
+                            var guard = 0;
+                            while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function' && guard < 10) {
+                                var innerEl = el.shadowRoot.elementFromPoint(cx, cy);
+                                if (!innerEl || innerEl === el) break;
+                                el = innerEl;
+                                guard++;
+                            }
+                            if (!checkAncestors(el, curWin)) return false;
+                            var tag = (el.tagName || '').toUpperCase();
+                            if (tag === 'IFRAME' || tag === 'FRAME') {
+                                var rect = el.getBoundingClientRect();
+                                var subDoc = null;
+                                var subWin = null;
+                                try {
+                                    subDoc = el.contentDocument;
+                                    subWin = el.contentWindow;
+                                } catch (err) {
+                                    subDoc = null;
+                                    subWin = null;
+                                }
+                                if (subDoc && subWin) {
+                                    var ow = el.offsetWidth;
+                                    var oh = el.offsetHeight;
+                                    var sx = (ow > 0 && rect.width > 0) ? (ow / rect.width) : 1;
+                                    var sy = (oh > 0 && rect.height > 0) ? (oh / rect.height) : 1;
+                                    cx = (cx - rect.left) * sx - (el.clientLeft || 0);
+                                    cy = (cy - rect.top) * sy - (el.clientTop || 0);
+                                    curDoc = subDoc;
+                                    curWin = subWin;
+                                    continue;
+                                }
+                                var vw = (curWin.visualViewport && curWin.visualViewport.width) || curWin.innerWidth || 0;
+                                var vh = (curWin.visualViewport && curWin.visualViewport.height) || curWin.innerHeight || 0;
+                                if (vw > 0 && vh > 0 && rect.width >= vw * 0.5 && rect.height >= vh * 0.35) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }
+                        return true;
+                    } catch (e) {
+                        return false;
+                    }
+                })();
+            """.trimIndent()
+        }
     }
 }
