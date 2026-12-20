@@ -285,9 +285,7 @@ fun BrowserApp(
         }
         if (!silent && isSyncingBookmarks) return
 
-        if (silent) {
-            autoSyncJobRef.value?.cancel()
-        }
+        autoSyncJobRef.value?.cancel()
 
         val job = coroutineScope.launch {
             if (silent) {
@@ -571,6 +569,14 @@ fun BrowserApp(
                             bookmarks = storage.removeBookmark(bookmark.id)
                             showToast("已删除书签")
                             triggerAutoPushIfEnabled()
+                        },
+                        onReorderBookmarks = { orderedIds ->
+                            val previousIds = bookmarks.map { it.id }
+                            val updated = storage.reorderBookmarks(orderedIds)
+                            bookmarks = updated
+                            if (updated.map { it.id } != previousIds) {
+                                triggerAutoPushIfEnabled()
+                            }
                         },
                         history = history,
                         isTraditionalBottomBar = bottomBarStyle == BottomBarStyle.TRADITIONAL,

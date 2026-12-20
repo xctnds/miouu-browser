@@ -290,6 +290,35 @@ class BrowserStorage(context: Context) {
         return updated
     }
 
+    fun reorderBookmarks(orderedIds: List<String>): List<Bookmark> {
+        val current = getBookmarks()
+        if (current.size <= 1) return current
+
+        val byId = current.associateBy { it.id }
+        val seenIds = HashSet<String>(current.size)
+        val reordered = ArrayList<Bookmark>(current.size)
+
+        orderedIds.forEach { id ->
+            val item = byId[id]
+            if (item != null && seenIds.add(id)) {
+                reordered.add(item)
+            }
+        }
+        // 将未出现在 orderedIds 中的现有书签按原相对顺序保底追加，防止并发变更丢失数据
+        current.forEach { item ->
+            if (seenIds.add(item.id)) {
+                reordered.add(item)
+            }
+        }
+
+        if (reordered.map { it.id } == current.map { it.id }) {
+            return current
+        }
+
+        saveBookmarks(reordered, markUserUpdated = true)
+        return reordered
+    }
+
     private fun cleanupOrphanedIcons(
         candidatePaths: Collection<String>,
         bookmarks: List<Bookmark> = getBookmarks(),

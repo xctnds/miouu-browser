@@ -180,11 +180,12 @@ object BookmarkSyncClient {
 
     private fun buildPayloadJson(bookmarks: List<Bookmark>, updatedAt: Long): String {
         val array = JSONArray()
-        bookmarks.forEach { bookmark ->
+        bookmarks.forEachIndexed { index, bookmark ->
             val obj = JSONObject().apply {
                 put("id", bookmark.id)
                 put("title", bookmark.title)
                 put("url", bookmark.url)
+                put("order", index)
             }
             array.put(obj)
         }
@@ -195,11 +196,17 @@ object BookmarkSyncClient {
     }
 
     private fun parsePayloadJson(rawJson: String): RemoteBookmarkPayload? {
+        data class ParsedItem(
+            val bookmark: Bookmark,
+            val explicitOrder: Int?,
+            val arrayIndex: Int,
+        )
+
         return runCatching {
             val root = JSONObject(rawJson)
             val updatedAt = root.optLong("updatedAt", 0L).coerceAtLeast(0L)
             val array = root.optJSONArray("bookmarks") ?: JSONArray()
-            val items = buildList(array.length()) {
+            val parsedItems = buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val rawUrl = obj.optString("url").trim()
@@ -209,17 +216,37 @@ object BookmarkSyncClient {
                     val title = obj.optString("title").trim().ifBlank {
                         UrlUtils.extractDisplayHost(normalizedUrl).ifBlank { normalizedUrl }
                     }
+                    val explicitOrder = if (obj.has("order") && !obj.isNull("order")) {
+                        when (val rawOrder = obj.opt("order")) {
+                            is Number -> rawOrder.toInt().takeIf { it >= 0 }
+                            is String -> rawOrder.trim().toIntOrNull()?.takeIf { it >= 0 }
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
                     add(
-                        Bookmark(
-                            id = id,
-                            title = title,
-                            url = normalizedUrl,
-                            iconPath = null,
+                        ParsedItem(
+                            bookmark = Bookmark(
+                                id = id,
+                                title = title,
+                                url = normalizedUrl,
+                                iconPath = null,
+                            ),
+                            explicitOrder = explicitOrder,
+                            arrayIndex = i,
                         )
                     )
                 }
             }
-            RemoteBookmarkPayload(updatedAt = updatedAt, bookmarks = items)
+            val orderedBookmarks = if (parsedItems.any { it.explicitOrder != null }) {
+                parsedItems
+                    .sortedWith(compareBy<ParsedItem>({ it.explicitOrder ?: Int.MAX_VALUE }, { it.arrayIndex }))
+                    .map { it.bookmark }
+            } else {
+                parsedItems.map { it.bookmark }
+            }
+            RemoteBookmarkPayload(updatedAt = updatedAt, bookmarks = orderedBookmarks)
         }.getOrNull()
     }
 
