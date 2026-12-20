@@ -97,6 +97,13 @@ class MainActivity : ComponentActivity() {
             },
             onFileChooserRequest = hostDelegate::launchFileChooser,
             onRequestLocalNetworkPermission = hostDelegate::requestLocalNetworkPermission,
+            onFullscreenChanged = { isFullscreen, webView ->
+                if (isFullscreen) {
+                    hostDelegate.enterFullscreenWindow(webView)
+                } else {
+                    hostDelegate.exitFullscreenWindow()
+                }
+            },
         )
 
         handleIncomingIntent(intent)
@@ -129,6 +136,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
             BrowserDownloadController.ACTION_OPEN_DOWNLOAD_MANAGER -> {
+                if (tabManager.isInFullscreen) {
+                    tabManager.exitFullscreen()
+                }
                 openDownloadsChannel.trySend(Unit)
             }
 
@@ -154,6 +164,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         tabManager.onHostResume()
+        hostDelegate.syncFullscreenSystemBarsIfNeeded()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hostDelegate.syncFullscreenSystemBarsIfNeeded()
+        }
     }
 
     override fun onPause() {

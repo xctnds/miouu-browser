@@ -7,7 +7,7 @@ import com.miouu.browser.R
 enum class SearchEngine(
     val id: String,
     val displayName: String,
-    @DrawableRes val iconRes: Int,
+    @param:DrawableRes @get:DrawableRes val iconRes: Int,
     private val queryPrefix: String,
 ) {
     GOOGLE(

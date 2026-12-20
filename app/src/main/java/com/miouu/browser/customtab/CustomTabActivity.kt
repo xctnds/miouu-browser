@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -68,9 +67,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -367,6 +363,7 @@ class CustomTabActivity : ComponentActivity() {
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
                     if (view != null && view === webView) {
+                        exitFullscreen(notifyWebView = false)
                         WebViewConfigHelper.safeDestroyWebView(view, isRenderProcessGone = true)
                         webView = null
                         if (!isFinishing && !isDestroyed && lastKnownUrl.isNotBlank()) {
@@ -419,15 +416,25 @@ class CustomTabActivity : ComponentActivity() {
                 }
 
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view == null) return
-                    customFullscreenCallback?.onCustomViewHidden()
+                    if (view == null) {
+                        runCatching { callback?.onCustomViewHidden() }
+                        return
+                    }
+                    val currentView = customFullscreenView
+                    if (currentView != null) {
+                        if (currentView === view) {
+                            customFullscreenCallback = callback
+                            return
+                        }
+                        exitFullscreen(notifyWebView = true)
+                    }
                     customFullscreenView = view
                     customFullscreenCallback = callback
-                    setFullscreenSystemBarsVisible(false)
+                    hostDelegate.enterFullscreenWindow(webView)
                 }
 
                 override fun onHideCustomView() {
-                    exitFullscreen()
+                    exitFullscreen(notifyWebView = false)
                 }
             }
 
@@ -484,25 +491,18 @@ class CustomTabActivity : ComponentActivity() {
         currentWebView.reload()
     }
 
-    private fun setFullscreenSystemBarsVisible(visible: Boolean) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (visible) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    private fun exitFullscreen() {
-        val wasFullscreen = customFullscreenView != null || customFullscreenCallback != null
+    private fun exitFullscreen(notifyWebView: Boolean = true) {
+        val view = customFullscreenView
+        val callback = customFullscreenCallback
+        if (view == null && callback == null) return
+        // 先清空状态并移除视图，防止 Chromium 同步回调 onHideCustomView() 引发重入
         customFullscreenView = null
-        customFullscreenCallback?.onCustomViewHidden()
         customFullscreenCallback = null
-        if (wasFullscreen) {
-            setFullscreenSystemBarsVisible(true)
+        (view?.parent as? ViewGroup)?.removeView(view)
+        if (notifyWebView) {
+            runCatching { callback?.onCustomViewHidden() }
         }
+        hostDelegate.exitFullscreenWindow()
     }
 
     private fun openInFullBrowser(url: String) {
@@ -576,6 +576,14 @@ class CustomTabActivity : ComponentActivity() {
             runCatching { wv.onResume() }
             wv.invalidate()
             wv.postInvalidateOnAnimation()
+        }
+        hostDelegate.syncFullscreenSystemBarsIfNeeded()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hostDelegate.syncFullscreenSystemBarsIfNeeded()
         }
     }
 
@@ -733,7 +741,15 @@ private fun CustomTabScreen(
                     .background(Color.Black),
                 factory = { context ->
                     FrameLayout(context).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                         setBackgroundColor(AndroidColor.BLACK)
+                        keepScreenOn = true
+                        isClickable = true
+                        isFocusable = true
+                        isFocusableInTouchMode = true
                     }
                 },
                 update = { container ->
@@ -748,6 +764,10 @@ private fun CustomTabScreen(
                             ),
                         )
                     }
+                    fullscreenView.requestFocus()
+                },
+                onRelease = { container ->
+                    container.removeAllViews()
                 },
             )
         }

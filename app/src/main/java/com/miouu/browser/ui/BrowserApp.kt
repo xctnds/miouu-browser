@@ -431,6 +431,7 @@ fun BrowserApp(
 
     LaunchedEffect(openDownloadsEvents) {
         openDownloadsEvents.collect {
+            tabManager.exitFullscreen()
             clearAllInputFocus()
             showMenuSheet = false
             activeOverlay = BrowserOverlay.Downloads
@@ -473,15 +474,29 @@ fun BrowserApp(
         isEditingAddress = false
     }
 
+    val fullscreenView = tabManager.fullscreenView
+    val isInFullscreen = fullscreenView != null
+
+    LaunchedEffect(isInFullscreen) {
+        if (isInFullscreen) {
+            clearAllInputFocus()
+            isEditingAddress = false
+            showMenuSheet = false
+            activeOverlay = BrowserOverlay.None
+        }
+    }
+
     val hasActiveOverlay = activeOverlay != BrowserOverlay.None
     val shouldInterceptBack =
-        showMenuSheet ||
+        isInFullscreen ||
+            showMenuSheet ||
             hasActiveOverlay ||
             isEditingAddress ||
             !activeTab.isHomePage
 
     BackHandler(enabled = shouldInterceptBack) {
         when {
+            isInFullscreen -> tabManager.exitFullscreen()
             showMenuSheet -> showMenuSheet = false
             hasActiveOverlay -> activeOverlay = BrowserOverlay.None
             isEditingAddress -> isEditingAddress = false
@@ -998,6 +1013,44 @@ fun BrowserApp(
                 .imePadding()
                 .padding(bottom = downloadToastBottomPadding),
         )
+
+        if (fullscreenView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        keepScreenOn = true
+                        isClickable = true
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                    }
+                },
+                update = { container ->
+                    if (fullscreenView.parent !== container) {
+                        (fullscreenView.parent as? ViewGroup)?.removeView(fullscreenView)
+                        container.removeAllViews()
+                        container.addView(
+                            fullscreenView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                    }
+                    fullscreenView.requestFocus()
+                },
+                onRelease = { container ->
+                    container.removeAllViews()
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            )
+        }
     }
 
     if (showMenuSheet) {

@@ -58,6 +58,8 @@ class BrowserTabManager(
     private var onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit =
         { cb, _, _ -> cb.onReceiveValue(null) }
     private var onRequestLocalNetworkPermission: (((Boolean) -> Unit) -> Unit)? = null
+    private var onFullscreenChanged: (isFullscreen: Boolean, webView: WebView?) -> Unit =
+        { _, _ -> }
 
     private val _tabs = mutableStateListOf<BrowserTab>()
     val tabs: List<BrowserTab> get() = _tabs
@@ -76,6 +78,16 @@ class BrowserTabManager(
 
     var pullRefreshTriggerEpoch by mutableIntStateOf(0)
         private set
+
+    var fullscreenView by mutableStateOf<View?>(null)
+        private set
+
+    val isInFullscreen: Boolean
+        get() = fullscreenView != null
+
+    private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var fullscreenOwnerTabId: String? = null
+    private var fullscreenOwnerEntry: TabPageEntry? = null
 
     val pullRefreshThresholdPx: Float = 72f * appContext.resources.displayMetrics.density
 
@@ -133,6 +145,7 @@ class BrowserTabManager(
         onHistoryRecorded: (title: String, pageUrl: String, iconPath: String?) -> Unit,
         onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit,
         onRequestLocalNetworkPermission: (((Boolean) -> Unit) -> Unit)? = null,
+        onFullscreenChanged: (isFullscreen: Boolean, webView: WebView?) -> Unit = { _, _ -> },
     ) {
         webViewContext.baseContext = activityContext
         this.onMessage = onMessage
@@ -140,12 +153,14 @@ class BrowserTabManager(
         this.onHistoryRecorded = onHistoryRecorded
         this.onFileChooserRequest = onFileChooserRequest
         this.onRequestLocalNetworkPermission = onRequestLocalNetworkPermission
+        this.onFullscreenChanged = onFullscreenChanged
     }
 
     /**
      * 解除宿主 Activity 引用避免内存泄漏，但保留所有标签页与 WebView 实例。
      */
     fun detachHost() {
+        exitFullscreen(notifyWebView = true)
         isHostResumed = false
         webViewContext.baseContext = appContext
         onMessage = {}
@@ -153,6 +168,72 @@ class BrowserTabManager(
         onHistoryRecorded = { _, _, _ -> }
         onFileChooserRequest = { cb, _, _ -> cb.onReceiveValue(null) }
         onRequestLocalNetworkPermission = null
+        onFullscreenChanged = { _, _ -> }
+    }
+
+    private fun enterFullscreen(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        view: View?,
+        callback: WebChromeClient.CustomViewCallback?,
+    ) {
+        if (isDestroyed ||
+            view == null ||
+            tab.id != activeTabId ||
+            tab.activeEntry !== entry ||
+            tab.isHomePage ||
+            entry.webView == null
+        ) {
+            runCatching { callback?.onCustomViewHidden() }
+            return
+        }
+        val currentView = fullscreenView
+        if (currentView != null) {
+            if (currentView === view) {
+                fullscreenCallback = callback
+                return
+            }
+            if (fullscreenOwnerEntry === entry) {
+                runCatching { callback?.onCustomViewHidden() }
+                return
+            }
+            exitFullscreen(notifyWebView = true)
+        }
+        resetPullRefresh()
+        fullscreenOwnerTabId = tab.id
+        fullscreenOwnerEntry = entry
+        fullscreenCallback = callback
+        fullscreenView = view
+        onFullscreenChanged(true, entry.webView)
+    }
+
+    fun exitFullscreen(notifyWebView: Boolean = true) {
+        val view = fullscreenView
+        val callback = fullscreenCallback
+        if (view == null && callback == null) return
+        // 先清空状态再通知 WebView，防止 Chromium 同步回调 onHideCustomView() 引发重入
+        fullscreenView = null
+        fullscreenCallback = null
+        fullscreenOwnerTabId = null
+        fullscreenOwnerEntry = null
+        (view?.parent as? ViewGroup)?.removeView(view)
+        if (notifyWebView) {
+            runCatching { callback?.onCustomViewHidden() }
+        }
+        onFullscreenChanged(false, null)
+    }
+
+    private fun exitFullscreenIfOwnedBy(
+        tab: BrowserTab? = null,
+        entry: TabPageEntry? = null,
+        notifyWebView: Boolean = true,
+    ) {
+        if (fullscreenView == null && fullscreenCallback == null) return
+        val matchesTab = tab != null && fullscreenOwnerTabId == tab.id
+        val matchesEntry = entry != null && fullscreenOwnerEntry === entry
+        if (matchesTab || matchesEntry) {
+            exitFullscreen(notifyWebView = notifyWebView)
+        }
     }
 
     private fun lookupCachedFaviconForUrl(url: String): String? {
@@ -303,6 +384,7 @@ class BrowserTabManager(
     fun switchToTab(tabId: String) {
         if (activeTabId == tabId) return
         val target = _tabs.firstOrNull { it.id == tabId } ?: return
+        exitFullscreen(notifyWebView = true)
         captureActiveTabThumbnail()
         resetCapsuleScrollVisibility()
         _tabs.firstOrNull { it.id == activeTabId }?.let { pauseTabWebViews(it) }
@@ -314,6 +396,7 @@ class BrowserTabManager(
         if (index < 0) return
 
         val removed = _tabs.removeAt(index)
+        exitFullscreenIfOwnedBy(tab = removed, notifyWebView = true)
         flushCookiesIfNeeded(removed)
         destroyTabPages(removed)
         resetCapsuleScrollVisibility()
@@ -341,6 +424,7 @@ class BrowserTabManager(
         if (targets.isEmpty()) return
 
         targets.forEach { tab ->
+            exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
             flushCookiesIfNeeded(tab)
             destroyTabPages(tab)
             _tabs.remove(tab)
@@ -439,7 +523,10 @@ class BrowserTabManager(
     ) {
         if (url.isBlank()) return
         val isActive = tab.id == activeTabId
-        if (isActive) resetCapsuleScrollVisibility()
+        if (isActive) {
+            exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
+            resetCapsuleScrollVisibility()
+        }
 
         val wasHomePage = tab.isHomePage
         if (wasHomePage) {
@@ -557,6 +644,7 @@ class BrowserTabManager(
         tab: BrowserTab = activeTab,
         preserveWebViewForForward: Boolean = true,
     ) {
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         if (tab.id == activeTabId) resetCapsuleScrollVisibility()
         tab.navigationEpoch++
         flushCookiesIfNeeded(tab)
@@ -601,6 +689,7 @@ class BrowserTabManager(
 
     fun goBack(tab: BrowserTab = activeTab): Boolean {
         if (tab.isHomePage) return false
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         val entry = tab.activeEntry
         val webView = entry?.webView
         if (webView != null && webView.canGoBack()) {
@@ -622,6 +711,7 @@ class BrowserTabManager(
     }
 
     fun goForward(tab: BrowserTab = activeTab): Boolean {
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         if (tab.isHomePage) {
             if (tab.pageStack.isEmpty()) return false
             tab.currentPageIndex = tab.currentPageIndex.coerceIn(0, tab.pageStack.lastIndex)
@@ -793,6 +883,7 @@ class BrowserTabManager(
         webView: WebView,
         targetUrl: String,
     ) {
+        exitFullscreenIfOwnedBy(entry = entry, notifyWebView = true)
         entry.renderCrashCount = 0
         resumeEntryWebView(entry, forceRedraw = true)
         entry.isReloading = true
@@ -811,6 +902,7 @@ class BrowserTabManager(
     }
 
     fun toggleDesktopMode(tab: BrowserTab = activeTab) {
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         tab.isDesktopMode = !tab.isDesktopMode
         val activeEntry = tab.activeEntry
         tab.pageStack.forEach { entry ->
@@ -1090,7 +1182,9 @@ class BrowserTabManager(
             resumeEntryWebView(entry, forceRedraw = wasHidden || wasReparented)
         }
         if (wasHidden || wasReparented) {
-            activeWebView.requestFocus()
+            if (!isInFullscreen) {
+                activeWebView.requestFocus()
+            }
             activeWebView.postInvalidateOnAnimation()
         }
     }
@@ -1164,7 +1258,7 @@ class BrowserTabManager(
         }
 
         // 仅在系统极度内存压力下才休眠后台标签的当前活跃页（保留当前前台标签）
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+        if (level >= TRIM_MEMORY_COMPLETE_LEVEL) {
             _tabs.forEach { tab ->
                 if (tab !== currentActive) {
                     val activeEntry = tab.activeEntry
@@ -1179,6 +1273,7 @@ class BrowserTabManager(
     fun destroyAll(clearCacheOnExit: Boolean = false) {
         if (isDestroyed) return
         isDestroyed = true
+        exitFullscreen(notifyWebView = false)
         isHostResumed = false
         flushCookiesIfNeeded()
         if (clearCacheOnExit && hasLoadedAnyWebPage) {
@@ -1370,6 +1465,7 @@ class BrowserTabManager(
         initialTitle: String?,
     ) {
         if (tab.id == activeTabId) resetCapsuleScrollVisibility()
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         tab.navigationEpoch++
 
         val currentEntry = tab.activeEntry
@@ -1442,6 +1538,7 @@ class BrowserTabManager(
         isNavigatingBack: Boolean,
     ) {
         if (targetIndex !in tab.pageStack.indices) return
+        exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         val oldEntry = tab.activeEntry
         if (oldEntry != null && oldEntry !== tab.pageStack[targetIndex]) {
             oldEntry.thumbnail = tab.thumbnail
@@ -1804,6 +1901,7 @@ class BrowserTabManager(
                     if (isDestroyed || view == null || entry.webView !== view) {
                         return true
                     }
+                    exitFullscreenIfOwnedBy(entry = entry, notifyWebView = false)
                     WebViewConfigHelper.safeDestroyWebView(view, isRenderProcessGone = true)
                     entry.webView = null
                     entry.isWebViewPaused = false
@@ -1916,6 +2014,14 @@ class BrowserTabManager(
                     onFileChooserRequest(filePathCallback, acceptTypes, allowMultiple)
                     return true
                 }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    enterFullscreen(tab, entry, view, callback)
+                }
+
+                override fun onHideCustomView() {
+                    exitFullscreenIfOwnedBy(entry = entry, notifyWebView = false)
+                }
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -2009,6 +2115,7 @@ class BrowserTabManager(
     }
 
     private fun destroySingleEntryWebView(tab: BrowserTab, entry: TabPageEntry) {
+        exitFullscreenIfOwnedBy(entry = entry, notifyWebView = true)
         entry.webView?.let { wv ->
             WebViewConfigHelper.safeDestroyWebView(wv, isRenderProcessGone = false)
         }
@@ -2043,5 +2150,7 @@ class BrowserTabManager(
         private const val MAX_TOTAL_LIVE_WEBVIEWS = 16
         private const val RENDER_CRASH_WINDOW_MS = 10_000L
         private const val MAX_AUTO_RENDER_RECOVERY = 3
+        // Android 14+ 已弃用 ComponentCallbacks2.TRIM_MEMORY_COMPLETE，保留阈值 80 以兼容严重内存压力场景
+        private const val TRIM_MEMORY_COMPLETE_LEVEL = 80
     }
 }
