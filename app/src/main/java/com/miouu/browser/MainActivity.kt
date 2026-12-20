@@ -9,6 +9,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.miouu.browser.data.BrowserStorage
@@ -19,6 +20,7 @@ import com.miouu.browser.ui.HistoryRecordEvent
 import com.miouu.browser.ui.theme.BrowserTheme
 import com.miouu.browser.util.UrlUtils
 import com.miouu.browser.web.BrowserTabManager
+import com.miouu.browser.web.BrowserViewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private lateinit var storage: BrowserStorage
+    private lateinit var browserViewModel: BrowserViewModel
     private lateinit var tabManager: BrowserTabManager
     private lateinit var downloadController: BrowserDownloadController
     private val toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -65,8 +68,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        tabManager = BrowserTabManager(
-            context = this,
+        browserViewModel = ViewModelProvider(
+            this,
+            BrowserViewModel.factory(application),
+        )[BrowserViewModel::class.java]
+        tabManager = browserViewModel.tabManager
+        tabManager.attachHost(
+            activityContext = this,
             onMessage = { message -> toastEvents.tryEmit(message) },
             onFaviconCaptured = { sourceBookmarkId, pageUrl, iconPath, isIncognito ->
                 faviconEvents.tryEmit(
@@ -103,7 +111,10 @@ class MainActivity : ComponentActivity() {
                     faviconEvents = faviconEvents,
                     historyEvents = historyEvents,
                     openDownloadsEvents = openDownloadsEvents,
-                    onExitApp = { finishAndRemoveTask() },
+                    onExitApp = {
+                        browserViewModel.exitAndClearCache()
+                        finishAndRemoveTask()
+                    },
                 )
             }
         }
@@ -165,7 +176,10 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         hostDelegate.onDestroy()
         if (::tabManager.isInitialized) {
-            tabManager.destroyAll()
+            tabManager.detachHost()
+        }
+        if (isFinishing && !isChangingConfigurations && ::browserViewModel.isInitialized) {
+            browserViewModel.exitAndClearCache()
         }
         super.onDestroy()
     }

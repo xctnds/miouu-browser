@@ -3,8 +3,10 @@ package com.miouu.browser.web
 import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -43,13 +45,20 @@ import kotlin.math.abs
 
 @Stable
 class BrowserTabManager(
-    private val context: Context,
-    private val onMessage: (String) -> Unit,
-    private val onFaviconCaptured: (sourceBookmarkId: String?, pageUrl: String, iconPath: String, isIncognito: Boolean) -> Unit,
-    private val onHistoryRecorded: (title: String, pageUrl: String, iconPath: String?) -> Unit,
-    private val onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit,
-    private val onRequestLocalNetworkPermission: (((Boolean) -> Unit) -> Unit)? = null,
+    applicationContext: Context,
 ) {
+    private val appContext = applicationContext.applicationContext
+    private val webViewContext = MutableContextWrapper(appContext)
+
+    private var onMessage: (String) -> Unit = {}
+    private var onFaviconCaptured: (sourceBookmarkId: String?, pageUrl: String, iconPath: String, isIncognito: Boolean) -> Unit =
+        { _, _, _, _ -> }
+    private var onHistoryRecorded: (title: String, pageUrl: String, iconPath: String?) -> Unit =
+        { _, _, _ -> }
+    private var onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit =
+        { cb, _, _ -> cb.onReceiveValue(null) }
+    private var onRequestLocalNetworkPermission: (((Boolean) -> Unit) -> Unit)? = null
+
     private val _tabs = mutableStateListOf<BrowserTab>()
     val tabs: List<BrowserTab> get() = _tabs
 
@@ -68,9 +77,11 @@ class BrowserTabManager(
     var pullRefreshTriggerEpoch by mutableIntStateOf(0)
         private set
 
-    val pullRefreshThresholdPx: Float = 72f * context.resources.displayMetrics.density
+    val pullRefreshThresholdPx: Float = 72f * appContext.resources.displayMetrics.density
 
     private var isDestroyed = false
+    private var isHostResumed = false
+    private var hasLoadedAnyWebPage = false
     private val fallbackTab = BrowserTab(initialHomePage = true, initialIncognito = false)
 
     val activeTab: BrowserTab
@@ -87,12 +98,13 @@ class BrowserTabManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hostFaviconCache = ConcurrentHashMap<String, String>()
     private val faviconExtractor = WebViewFaviconExtractor(
-        context = context,
+        context = appContext,
         ioExecutor = ioExecutor,
         mainHandler = mainHandler,
         onIconSaved = ::commitCapturedFavicon,
     )
-    private val scrollToggleThresholdPx = (18f * context.resources.displayMetrics.density).toInt().coerceAtLeast(24)
+    private val scrollToggleThresholdPx =
+        (18f * appContext.resources.displayMetrics.density).toInt().coerceAtLeast(24)
     private var scrollDeltaAccumulator = 0
 
     init {
@@ -100,15 +112,47 @@ class BrowserTabManager(
         _tabs.add(initialTab)
         activeTabId = initialTab.id
         // 后台异步预热磁盘图标索引，避免主线程导航回调执行目录扫描
-        val appCtx = context.applicationContext
         runCatching {
             ioExecutor.execute {
-                val diskIndex = FaviconFetcher.buildCachedIconIndex(appCtx)
+                val diskIndex = FaviconFetcher.buildCachedIconIndex(appContext)
                 diskIndex.forEach { (hash, path) ->
                     hostFaviconCache.putIfAbsent(hash, path)
                 }
             }
         }
+    }
+
+    /**
+     * 绑定当前 Activity 宿主与事件回调，使 WebView 实例持久化托管于 ViewModel，
+     * 并在配置变更或重建时无缝衔接而不销毁页面。
+     */
+    fun attachHost(
+        activityContext: Context,
+        onMessage: (String) -> Unit,
+        onFaviconCaptured: (sourceBookmarkId: String?, pageUrl: String, iconPath: String, isIncognito: Boolean) -> Unit,
+        onHistoryRecorded: (title: String, pageUrl: String, iconPath: String?) -> Unit,
+        onFileChooserRequest: (ValueCallback<Array<Uri>>, Array<String>, Boolean) -> Unit,
+        onRequestLocalNetworkPermission: (((Boolean) -> Unit) -> Unit)? = null,
+    ) {
+        webViewContext.baseContext = activityContext
+        this.onMessage = onMessage
+        this.onFaviconCaptured = onFaviconCaptured
+        this.onHistoryRecorded = onHistoryRecorded
+        this.onFileChooserRequest = onFileChooserRequest
+        this.onRequestLocalNetworkPermission = onRequestLocalNetworkPermission
+    }
+
+    /**
+     * 解除宿主 Activity 引用避免内存泄漏，但保留所有标签页与 WebView 实例。
+     */
+    fun detachHost() {
+        isHostResumed = false
+        webViewContext.baseContext = appContext
+        onMessage = {}
+        onFaviconCaptured = { _, _, _, _ -> }
+        onHistoryRecorded = { _, _, _ -> }
+        onFileChooserRequest = { cb, _, _ -> cb.onReceiveValue(null) }
+        onRequestLocalNetworkPermission = null
     }
 
     private fun lookupCachedFaviconForUrl(url: String): String? {
@@ -119,6 +163,29 @@ class BrowserTabManager(
             hostFaviconCache.remove(host)
         }
         return FaviconFetcher.lookupCachedIcon(hostFaviconCache, url)
+    }
+
+    private fun updateEntryLastUrl(entry: TabPageEntry, candidateUrl: String?) {
+        val trimmed = candidateUrl?.trim().orEmpty()
+        if (trimmed.isNotEmpty() && !trimmed.equals("about:blank", ignoreCase = true)) {
+            entry.lastUrl = trimmed
+            hasLoadedAnyWebPage = true
+        }
+    }
+
+    private fun saveEntryState(entry: TabPageEntry) {
+        val wv = entry.webView ?: return
+        val liveUrl = wv.url
+            ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+        if (!liveUrl.isNullOrBlank()) {
+            entry.url = liveUrl
+            updateEntryLastUrl(entry, liveUrl)
+        }
+        val bundle = Bundle()
+        val list = runCatching { wv.saveState(bundle) }.getOrNull()
+        if (list != null && list.size > 0 && !bundle.isEmpty) {
+            entry.savedState = bundle
+        }
     }
 
     fun resetCapsuleScrollVisibility() {
@@ -184,7 +251,6 @@ class BrowserTabManager(
     private fun handleWebViewScroll(tab: BrowserTab, scrollY: Int, deltaY: Int) {
         if (tab.id != activeTabId || tab.isHomePage || isPullRefreshDragging) return
 
-        // Only reveal when scrolling downward (page moving back to top), never override an upward swipe
         if (deltaY < 0 && scrollY <= 4) {
             scrollDeltaAccumulator = 0
             if (isCapsuleHiddenByScroll) {
@@ -297,11 +363,19 @@ class BrowserTabManager(
     private fun activateTab(target: BrowserTab) {
         activeTabId = target.id
         if (!target.isHomePage) {
-            target.activeEntry?.let { entry ->
-                entry.webView?.let { syncCookiePolicy(target, it) }
-                resumeEntryWebView(entry)
+            val entry = target.activeEntry
+            if (entry != null) {
+                if (entry.webView == null || entry.needsRestore) {
+                    restoreEntryWebView(target, entry)
+                } else {
+                    entry.webView?.let { syncCookiePolicy(target, it) }
+                    resumeEntryWebView(entry, forceRedraw = true)
+                    target.activePageVersion++
+                }
+            } else {
+                target.activePageVersion++
             }
-            target.activePageVersion++
+            syncNavigationFlags(target)
         }
     }
 
@@ -335,7 +409,7 @@ class BrowserTabManager(
         val permissionRequester = onRequestLocalNetworkPermission
         if (permissionRequester != null &&
             UrlUtils.isLocalNetworkUrl(url) &&
-            LocalNetworkPermissionHelper.needsLocalNetworkPermission(context)
+            LocalNetworkPermissionHelper.needsLocalNetworkPermission(webViewContext)
         ) {
             permissionRequester { _ ->
                 if (_tabs.any { it.id == tab.id }) {
@@ -386,11 +460,15 @@ class BrowserTabManager(
 
             val entry = ensureActiveEntry(tab).apply {
                 this.url = url
+                updateEntryLastUrl(this, url)
                 this.title = tab.title
                 this.faviconPath = tab.faviconPath
                 this.progress = 10
                 this.isLoading = true
                 this.hasCommittedContent = false
+                this.savedState = null
+                this.needsRestore = false
+                this.renderCrashCount = 0
                 this.internalBackSteps = 0
                 this.isInternalHistoryNavigating = false
             }
@@ -400,11 +478,11 @@ class BrowserTabManager(
             tab.isLoading = true
             tab.progress = 10
             tab.activePageVersion++
-            if (isActive) {
+            if (isActive && isHostResumed) {
                 syncCookiePolicy(tab, webView)
-                resumeEntryWebView(entry)
+                resumeEntryWebView(entry, forceRedraw = true)
             } else {
-                pauseEntryWebView(entry)
+                pauseEntryWebView(entry, saveState = false)
             }
             syncNavigationFlags(tab)
             webView.loadUrl(url)
@@ -447,11 +525,15 @@ class BrowserTabManager(
         val entry = ensureActiveEntry(tab)
         truncateForwardEntries(tab)
         entry.url = url
+        updateEntryLastUrl(entry, url)
         entry.title = tab.title
         entry.faviconPath = tab.faviconPath
         entry.progress = 10
         entry.isLoading = true
         entry.hasCommittedContent = false
+        entry.savedState = null
+        entry.needsRestore = false
+        entry.renderCrashCount = 0
         entry.internalBackSteps = 0
         entry.isInternalHistoryNavigating = false
 
@@ -461,11 +543,11 @@ class BrowserTabManager(
         tab.isLoading = true
         tab.progress = 10
         tab.activePageVersion++
-        if (isActive) {
+        if (isActive && isHostResumed) {
             syncCookiePolicy(tab, webView)
-            resumeEntryWebView(entry)
+            resumeEntryWebView(entry, forceRedraw = true)
         } else {
-            pauseEntryWebView(entry)
+            pauseEntryWebView(entry, saveState = false)
         }
         syncNavigationFlags(tab)
         webView.loadUrl(url)
@@ -483,7 +565,10 @@ class BrowserTabManager(
         if (preserveWebViewForForward && tab.pageStack.isNotEmpty() && !tab.isHomePage) {
             captureThumbnail(tab)
             currentEntry?.let { entry ->
-                if (tab.url.isNotBlank()) entry.url = tab.url
+                if (tab.url.isNotBlank()) {
+                    entry.url = tab.url
+                    updateEntryLastUrl(entry, tab.url)
+                }
                 if (tab.title.isNotBlank()) entry.title = tab.title
                 if (tab.faviconPath != null) entry.faviconPath = tab.faviconPath
                 if (tab.thumbnail != null) entry.thumbnail = tab.thumbnail
@@ -544,12 +629,15 @@ class BrowserTabManager(
             if (tab.id == activeTabId) resetCapsuleScrollVisibility()
             tab.navigationEpoch++
             tab.isHomePage = false
-            if (entry.webView != null && isEntryCacheExpired(entry)) {
-                destroySingleEntryWebView(tab, entry)
-            }
-            val existingWebView = entry.webView
+            val existingWebView = entry.webView?.takeIf { !entry.needsRestore }
             if (existingWebView != null) {
-                val restoredUrl = entry.url.ifBlank { existingWebView.url.orEmpty() }
+                val restoredUrl = existingWebView.url
+                    ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                    ?: entry.lastUrl.ifBlank { entry.url }
+                if (restoredUrl.isNotBlank()) {
+                    entry.url = restoredUrl
+                    updateEntryLastUrl(entry, restoredUrl)
+                }
                 tab.url = restoredUrl
                 tab.title = entry.title.ifBlank {
                     existingWebView.title?.takeIf { !it.equals("about:blank", ignoreCase = true) }.orEmpty()
@@ -558,9 +646,9 @@ class BrowserTabManager(
                 tab.thumbnail = entry.thumbnail
                 tab.isLoading = entry.isLoading
                 tab.progress = if (entry.isLoading) entry.progress else 100
-                if (tab.id == activeTabId) {
+                if (tab.id == activeTabId && isHostResumed) {
                     syncCookiePolicy(tab, existingWebView)
-                    resumeEntryWebView(entry)
+                    resumeEntryWebView(entry, forceRedraw = true)
                 }
                 tab.activePageVersion++
                 syncNavigationFlags(tab)
@@ -629,11 +717,13 @@ class BrowserTabManager(
         markComplete: Boolean,
     ) {
         if (entry.webView !== webView) return
-        val currentUrl = webView.url?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+        val currentUrl = webView.url
+            ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
         if (!currentUrl.isNullOrBlank()) {
             val oldHost = UrlUtils.extractNormalizedHost(entry.url)
             val newHost = UrlUtils.extractNormalizedHost(currentUrl)
             entry.url = currentUrl
+            updateEntryLastUrl(entry, currentUrl)
             if (oldHost != newHost || entry.faviconPath == null) {
                 entry.faviconPath = lookupCachedFaviconForUrl(currentUrl)
             }
@@ -659,29 +749,35 @@ class BrowserTabManager(
 
     private fun reload(tab: BrowserTab = activeTab) {
         val entry = tab.activeEntry ?: return
-        val webView = entry.webView ?: return
         if (tab.isHomePage) return
-        val targetUrl = entry.url.ifBlank { tab.url }
+        entry.renderCrashCount = 0
+        val webView = entry.webView
+        if (webView == null || entry.needsRestore) {
+            restoreEntryWebView(tab, entry, forceLoadUrl = true)
+            return
+        }
+        val targetUrl = entry.lastUrl.ifBlank { entry.url }.ifBlank { tab.url }
         val permissionRequester = onRequestLocalNetworkPermission
         if (permissionRequester != null &&
+            targetUrl.isNotBlank() &&
             UrlUtils.isLocalNetworkUrl(targetUrl) &&
-            LocalNetworkPermissionHelper.needsLocalNetworkPermission(context)
+            LocalNetworkPermissionHelper.needsLocalNetworkPermission(webViewContext)
         ) {
             permissionRequester { _ ->
                 if (tab.activeEntry === entry && entry.webView === webView && !tab.isHomePage) {
-                    performReload(tab, entry, webView)
+                    performReload(tab, entry, webView, targetUrl)
                 }
             }
             return
         }
-        performReload(tab, entry, webView)
+        performReload(tab, entry, webView, targetUrl)
     }
 
     fun reloadOrStop(tab: BrowserTab = activeTab) {
         val entry = tab.activeEntry ?: return
-        val webView = entry.webView ?: return
         if (tab.isHomePage) return
-        if (tab.isLoading) {
+        val webView = entry.webView
+        if (tab.isLoading && webView != null && !entry.needsRestore) {
             webView.stopLoading()
             entry.isLoading = false
             entry.isReloading = false
@@ -691,13 +787,27 @@ class BrowserTabManager(
         }
     }
 
-    private fun performReload(tab: BrowserTab, entry: TabPageEntry, webView: WebView) {
+    private fun performReload(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        webView: WebView,
+        targetUrl: String,
+    ) {
+        entry.renderCrashCount = 0
+        resumeEntryWebView(entry, forceRedraw = true)
         entry.isReloading = true
         entry.isLoading = true
         entry.progress = 10
         tab.isLoading = true
         tab.progress = 10
-        webView.reload()
+        val currentWebViewUrl = webView.url.orEmpty()
+        if (currentWebViewUrl.isBlank() || currentWebViewUrl.equals("about:blank", ignoreCase = true)) {
+            if (targetUrl.isNotBlank()) {
+                webView.loadUrl(targetUrl)
+            }
+        } else {
+            webView.reload()
+        }
     }
 
     fun toggleDesktopMode(tab: BrowserTab = activeTab) {
@@ -705,13 +815,15 @@ class BrowserTabManager(
         val activeEntry = tab.activeEntry
         tab.pageStack.forEach { entry ->
             if (entry !== activeEntry && entry.webView != null) {
-                destroySingleEntryWebView(tab, entry)
+                hibernateEntryWebView(tab, entry)
             }
         }
         val webView = activeEntry?.webView
-        if (webView != null && !tab.isHomePage) {
+        if (webView != null && !tab.isHomePage && !activeEntry.needsRestore) {
             applyTabSettings(tab, webView)
             webView.reload()
+        } else if (activeEntry != null && !tab.isHomePage) {
+            restoreEntryWebView(tab, activeEntry, forceLoadUrl = true)
         }
         tab.activePageVersion++
         onMessage(if (tab.isDesktopMode) "已切换为桌面版网页" else "已切换为移动版网页")
@@ -738,11 +850,11 @@ class BrowserTabManager(
     }
 
     private fun clearWebCachesInternal() {
-        _tabs.forEach { tab ->
-            tab.pageStack.forEach { entry ->
-                entry.webView?.clearCache(true)
-            }
-        }
+        val firstLiveWebView = _tabs.asSequence()
+            .flatMap { it.pageStack.asSequence() }
+            .mapNotNull { it.webView }
+            .firstOrNull()
+        WebViewConfigHelper.clearWebViewHttpCache(appContext, firstLiveWebView)
     }
 
     private fun clearCredentialsInternal() {
@@ -751,7 +863,7 @@ class BrowserTabManager(
         cookieManager.flush()
         WebStorage.getInstance().deleteAllData()
         runCatching {
-            val db = WebViewDatabase.getInstance(context)
+            val db = WebViewDatabase.getInstance(appContext)
             db.clearHttpAuthUsernamePassword()
             @Suppress("DEPRECATION")
             db.clearFormData()
@@ -764,6 +876,9 @@ class BrowserTabManager(
     }
 
     private fun clearTabNavigationStacksInternal(clearCacheAndForm: Boolean) {
+        if (clearCacheAndForm) {
+            clearWebCachesInternal()
+        }
         _tabs.forEach { tab ->
             if (tab.isHomePage) {
                 destroyTabPages(tab)
@@ -777,11 +892,11 @@ class BrowserTabManager(
                 }
                 tab.currentPageIndex = if (tab.pageStack.isEmpty()) -1 else 0
                 activeEntry?.let { entry ->
+                    entry.savedState = null
                     entry.internalBackSteps = 0
                     entry.isInternalHistoryNavigating = false
                     entry.webView?.apply {
                         if (clearCacheAndForm) {
-                            clearCache(true)
                             clearFormData()
                         }
                         clearHistory()
@@ -798,6 +913,7 @@ class BrowserTabManager(
         val entry = TabPageEntry(
             webView = null,
             url = tab.url,
+            lastUrl = tab.url,
             title = tab.title,
             faviconPath = tab.faviconPath,
             progress = tab.progress,
@@ -810,11 +926,111 @@ class BrowserTabManager(
 
     private fun getOrCreateWebView(tab: BrowserTab): WebView {
         val entry = ensureActiveEntry(tab)
-        entry.webView?.let { return it }
+        entry.webView?.takeIf { !entry.needsRestore }?.let { return it }
+        if (entry.needsRestore) {
+            return restoreEntryWebView(tab, entry)
+        }
         val webView = createConfiguredWebView(tab, entry)
         entry.webView = webView
         trimLiveWebViews(protectedTab = tab, protectedEntry = entry)
         return webView
+    }
+
+    private fun hibernateEntryWebView(tab: BrowserTab, entry: TabPageEntry) {
+        val wv = entry.webView ?: return
+        saveEntryState(entry)
+        WebViewConfigHelper.safeDestroyWebView(wv, isRenderProcessGone = false)
+        entry.webView = null
+        entry.needsRestore = true
+        entry.isWebViewPaused = false
+        entry.isAudioMuted = false
+        entry.isLoading = false
+        entry.pausedAtMs = 0L
+        if (tab.activeEntry === entry) {
+            tab.activePageVersion++
+        }
+    }
+
+    private fun restoreEntryWebView(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        forceLoadUrl: Boolean = false,
+    ): WebView {
+        entry.webView?.let { old ->
+            WebViewConfigHelper.safeDestroyWebView(old, isRenderProcessGone = false)
+            entry.webView = null
+        }
+
+        val recreated = createConfiguredWebView(tab, entry)
+        entry.webView = recreated
+        entry.needsRestore = false
+        entry.isWebViewPaused = false
+        entry.isAudioMuted = false
+        entry.internalBackSteps = 0
+        entry.isInternalHistoryNavigating = false
+        entry.isReloading = false
+        entry.hasCommittedContent = false
+
+        val recoveryUrl = entry.lastUrl.ifBlank { entry.url }.ifBlank { tab.url }
+        if (recoveryUrl.isNotBlank()) {
+            entry.url = recoveryUrl
+            updateEntryLastUrl(entry, recoveryUrl)
+        }
+
+        val savedSnapshot = entry.savedState
+        val restored = if (!forceLoadUrl && savedSnapshot != null && !savedSnapshot.isEmpty) {
+            val restoredList = runCatching {
+                recreated.restoreState(Bundle(savedSnapshot))
+            }.getOrNull()
+            restoredList != null && restoredList.size > 0
+        } else {
+            false
+        }
+
+        entry.isLoading = true
+        entry.progress = 10
+        tab.isHomePage = false
+        if (recoveryUrl.isNotBlank()) {
+            tab.url = recoveryUrl
+        }
+        if (entry.title.isNotBlank()) {
+            tab.title = entry.title
+        } else if (recoveryUrl.isNotBlank()) {
+            tab.title = UrlUtils.extractDisplayHost(recoveryUrl)
+        }
+        tab.faviconPath = entry.faviconPath ?: lookupCachedFaviconForUrl(recoveryUrl)
+        tab.thumbnail = entry.thumbnail
+        tab.isLoading = true
+        tab.progress = 10
+
+        val shouldBeActive = tab.id == activeTabId && tab.activeEntry === entry && isHostResumed
+        if (shouldBeActive) {
+            syncCookiePolicy(tab, recreated)
+            resumeEntryWebView(entry, forceRedraw = true)
+        } else {
+            pauseEntryWebView(entry, saveState = false)
+        }
+
+        if (!restored && recoveryUrl.isNotBlank()) {
+            val permissionRequester = onRequestLocalNetworkPermission
+            if (permissionRequester != null &&
+                UrlUtils.isLocalNetworkUrl(recoveryUrl) &&
+                LocalNetworkPermissionHelper.needsLocalNetworkPermission(webViewContext)
+            ) {
+                permissionRequester { _ ->
+                    if (entry.webView === recreated && !tab.isHomePage) {
+                        recreated.loadUrl(recoveryUrl)
+                    }
+                }
+            } else {
+                recreated.loadUrl(recoveryUrl)
+            }
+        }
+
+        tab.activePageVersion++
+        syncNavigationFlags(tab)
+        trimLiveWebViews(protectedTab = tab, protectedEntry = entry)
+        return recreated
     }
 
     fun syncTabWebViewsToContainer(
@@ -826,9 +1042,23 @@ class BrowserTabManager(
             container.removeAllViews()
             return
         }
-        val activeWebView = getOrCreateWebView(tab)
-        val liveViews = tab.pageStack.asSequence().mapNotNull { it.webView }.toSet()
+        if (!isActiveTab) {
+            return
+        }
 
+        val entry = ensureActiveEntry(tab)
+        var activeWebView = if (entry.webView == null || entry.needsRestore) {
+            restoreEntryWebView(tab, entry)
+        } else {
+            entry.webView!!
+        }
+
+        val recoveryUrl = entry.lastUrl.ifBlank { entry.url }
+        if (activeWebView.url.isNullOrBlank() && !entry.isLoading && recoveryUrl.isNotBlank()) {
+            activeWebView = restoreEntryWebView(tab, entry, forceLoadUrl = true)
+        }
+
+        val liveViews = tab.pageStack.asSequence().mapNotNull { it.webView }.toSet()
         for (i in container.childCount - 1 downTo 0) {
             val child = container.getChildAt(i)
             if (child !in liveViews) {
@@ -836,7 +1066,8 @@ class BrowserTabManager(
             }
         }
 
-        if (activeWebView.parent !== container) {
+        val wasReparented = activeWebView.parent !== container
+        if (wasReparented) {
             (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
             container.addView(
                 activeWebView,
@@ -854,10 +1085,11 @@ class BrowserTabManager(
         }
         activeWebView.bringToFront()
 
-        if (isActiveTab) {
-            tab.activeEntry?.let { resumeEntryWebView(it) }
+        if (isHostResumed) {
+            syncCookiePolicy(tab, activeWebView)
+            resumeEntryWebView(entry, forceRedraw = wasHidden || wasReparented)
         }
-        if (wasHidden) {
+        if (wasHidden || wasReparented) {
             activeWebView.requestFocus()
             activeWebView.postInvalidateOnAnimation()
         }
@@ -876,14 +1108,35 @@ class BrowserTabManager(
     }
 
     fun onHostResume() {
-        if (!activeTab.isHomePage) {
-            activeTab.activeEntry?.let { resumeEntryWebView(it) }
+        isHostResumed = true
+        val current = activeTab
+        if (current.isHomePage) return
+        val entry = current.activeEntry ?: return
+        val wv = entry.webView
+        if (wv == null || entry.needsRestore) {
+            restoreEntryWebView(current, entry)
+            return
+        }
+        syncCookiePolicy(current, wv)
+        resumeEntryWebView(entry, forceRedraw = true)
+        val recoveryUrl = entry.lastUrl.ifBlank { entry.url }
+        if (wv.url.isNullOrBlank() && !entry.isLoading && recoveryUrl.isNotBlank()) {
+            restoreEntryWebView(current, entry, forceLoadUrl = true)
+            return
+        }
+        if (wv.parent == null) {
+            current.activePageVersion++
         }
     }
 
     fun onHostPause() {
+        isHostResumed = false
         flushCookiesIfNeeded()
-        _tabs.forEach { pauseTabWebViews(it) }
+        _tabs.forEach { tab ->
+            tab.pageStack.forEach { entry ->
+                pauseEntryWebView(entry = entry, saveState = true)
+            }
+        }
     }
 
     fun onHostStop() {
@@ -892,51 +1145,50 @@ class BrowserTabManager(
 
     fun onTrimMemory(level: Int) {
         val currentActive = _tabs.firstOrNull { it.id == activeTabId }
-        val activeEntry = currentActive?.takeIf { !it.isHomePage }?.activeEntry
-
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            _tabs.forEach { tab ->
-                var destroyedAny = false
-                tab.pageStack.forEach { entry ->
-                    if (entry !== activeEntry && entry.webView != null) {
-                        destroySingleEntryWebView(tab, entry)
-                        destroyedAny = true
-                    }
-                }
-                if (destroyedAny) {
-                    tab.activePageVersion++
-                }
-            }
+        if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             return
         }
 
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            val previousEntry = currentActive?.takeIf { !it.isHomePage }?.let { tab ->
-                val prevIndex = tab.currentPageIndex - 1
-                if (prevIndex >= 0) tab.pageStack.getOrNull(prevIndex) else null
-            }
-            _tabs.forEach { tab ->
-                var destroyedAny = false
-                tab.pageStack.forEach { entry ->
-                    if (entry !== activeEntry && entry !== previousEntry && entry.webView != null) {
-                        destroySingleEntryWebView(tab, entry)
-                        destroyedAny = true
-                    }
+        // 先保存状态再回收历史栈页面，保留各标签当前活跃页
+        _tabs.forEach { tab ->
+            var hibernatedAny = false
+            tab.pageStack.forEach { entry ->
+                if (entry !== tab.activeEntry && entry.webView != null) {
+                    hibernateEntryWebView(tab, entry)
+                    hibernatedAny = true
                 }
-                if (destroyedAny) {
-                    tab.activePageVersion++
+            }
+            if (hibernatedAny) {
+                tab.activePageVersion++
+            }
+        }
+
+        // 仅在系统极度内存压力下才休眠后台标签的当前活跃页（保留当前前台标签）
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            _tabs.forEach { tab ->
+                if (tab !== currentActive) {
+                    val activeEntry = tab.activeEntry
+                    if (activeEntry?.webView != null) {
+                        hibernateEntryWebView(tab, activeEntry)
+                    }
                 }
             }
         }
     }
 
-    fun destroyAll() {
+    fun destroyAll(clearCacheOnExit: Boolean = false) {
+        if (isDestroyed) return
         isDestroyed = true
+        isHostResumed = false
         flushCookiesIfNeeded()
+        if (clearCacheOnExit && hasLoadedAnyWebPage) {
+            clearWebCachesInternal()
+        }
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdownNow()
         _tabs.forEach { destroyTabPages(it) }
         _tabs.clear()
+        detachHost()
     }
 
     private fun isEntryCacheExpired(
@@ -944,13 +1196,19 @@ class BrowserTabManager(
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean = entry.pausedAtMs > 0L && (nowMs - entry.pausedAtMs) > STACKED_PAGE_TTL_MS
 
-    private fun pauseEntryWebView(entry: TabPageEntry) {
+    private fun pauseEntryWebView(
+        entry: TabPageEntry,
+        saveState: Boolean = true,
+    ) {
         val wv = entry.webView ?: return
+        if (saveState && entry.hasCommittedContent) {
+            saveEntryState(entry)
+        }
         if (entry.pausedAtMs == 0L) {
             entry.pausedAtMs = System.currentTimeMillis()
         }
         if (!entry.isWebViewPaused) {
-            wv.onPause()
+            runCatching { wv.onPause() }
             entry.isWebViewPaused = true
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO) && !entry.isAudioMuted) {
@@ -959,12 +1217,16 @@ class BrowserTabManager(
                 entry.isAudioMuted = true
             }
         }
+        // 不设 waivedWhenNotVisible = true，避免切后台即被系统 LMK 立即杀掉渲染进程
         runCatching {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
         }
     }
 
-    private fun resumeEntryWebView(entry: TabPageEntry) {
+    private fun resumeEntryWebView(
+        entry: TabPageEntry,
+        forceRedraw: Boolean = false,
+    ) {
         val wv = entry.webView ?: return
         entry.pausedAtMs = 0L
         entry.lastAccessTimeMs = System.currentTimeMillis()
@@ -977,14 +1239,29 @@ class BrowserTabManager(
                 entry.isAudioMuted = false
             }
         }
+        runCatching { wv.resumeTimers() }
         if (entry.isWebViewPaused) {
-            wv.onResume()
+            runCatching { wv.onResume() }
             entry.isWebViewPaused = false
+        }
+        if (forceRedraw) {
+            wv.visibility = View.VISIBLE
+            wv.requestLayout()
+            wv.invalidate()
+            wv.postInvalidateOnAnimation()
+            wv.post {
+                if (!isDestroyed && entry.webView === wv && isHostResumed) {
+                    wv.invalidate()
+                    wv.postInvalidateOnAnimation()
+                }
+            }
         }
     }
 
     private fun pauseTabWebViews(tab: BrowserTab) {
-        tab.pageStack.forEach { pauseEntryWebView(it) }
+        tab.pageStack.forEach {
+            pauseEntryWebView(it, saveState = true)
+        }
     }
 
     private fun truncateForwardEntries(tab: BrowserTab) {
@@ -1003,7 +1280,7 @@ class BrowserTabManager(
                     entry !== tab.activeEntry &&
                     isEntryCacheExpired(entry, nowMs)
                 ) {
-                    destroySingleEntryWebView(tab, entry)
+                    hibernateEntryWebView(tab, entry)
                 }
             }
         }
@@ -1021,7 +1298,7 @@ class BrowserTabManager(
                     }.thenByDescending { it.value.lastAccessTimeMs },
                 )
                 ?.value ?: break
-            destroySingleEntryWebView(protectedTab, victim)
+            hibernateEntryWebView(protectedTab, victim)
         }
 
         val currentActiveTab = _tabs.firstOrNull { it.id == activeTabId }
@@ -1061,7 +1338,7 @@ class BrowserTabManager(
                     .thenBy { it.entry.lastAccessTimeMs },
             ) ?: break
 
-            destroySingleEntryWebView(candidate.tab, candidate.entry)
+            hibernateEntryWebView(candidate.tab, candidate.entry)
         }
     }
 
@@ -1099,7 +1376,7 @@ class BrowserTabManager(
         currentEntry?.let {
             it.internalBackSteps = 0
             it.isInternalHistoryNavigating = false
-            pauseEntryWebView(it)
+            pauseEntryWebView(it, saveState = true)
         }
 
         truncateForwardEntries(tab)
@@ -1119,6 +1396,7 @@ class BrowserTabManager(
         val newEntry = TabPageEntry(
             webView = null,
             url = urlString,
+            lastUrl = urlString,
             title = resolvedTitle,
             faviconPath = resolvedFavicon,
             progress = 10,
@@ -1126,6 +1404,7 @@ class BrowserTabManager(
             hasCommittedContent = false,
             lastAccessTimeMs = System.currentTimeMillis(),
         )
+        hasLoadedAnyWebPage = true
         tab.pageStack.add(newEntry)
         tab.currentPageIndex = tab.pageStack.lastIndex
 
@@ -1141,11 +1420,11 @@ class BrowserTabManager(
         tab.thumbnail = null
         tab.activePageVersion++
 
-        if (tab.id == activeTabId) {
+        if (tab.id == activeTabId && isHostResumed) {
             syncCookiePolicy(tab, newWebView)
-            resumeEntryWebView(newEntry)
+            resumeEntryWebView(newEntry, forceRedraw = true)
         } else {
-            pauseEntryWebView(newEntry)
+            pauseEntryWebView(newEntry, saveState = false)
         }
         syncNavigationFlags(tab)
         trimLiveWebViews(protectedTab = tab, protectedEntry = newEntry)
@@ -1170,7 +1449,7 @@ class BrowserTabManager(
                 oldEntry.webView?.stopLoading()
                 destroySingleEntryWebView(tab, oldEntry)
             } else {
-                pauseEntryWebView(oldEntry)
+                pauseEntryWebView(oldEntry, saveState = true)
             }
         }
 
@@ -1181,18 +1460,15 @@ class BrowserTabManager(
         tab.navigationEpoch++
         tab.sourceBookmarkId = null
 
-        if (targetEntry.webView != null && isEntryCacheExpired(targetEntry)) {
-            destroySingleEntryWebView(tab, targetEntry)
-        }
-
-        val liveWebView = targetEntry.webView
+        val liveWebView = targetEntry.webView?.takeIf { !targetEntry.needsRestore }
         if (liveWebView != null) {
             tab.isHomePage = false
             val restoredUrl = liveWebView.url
                 ?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
-                ?: targetEntry.url
+                ?: targetEntry.lastUrl.ifBlank { targetEntry.url }
             if (restoredUrl.isNotBlank()) {
                 targetEntry.url = restoredUrl
+                updateEntryLastUrl(targetEntry, restoredUrl)
                 if (targetEntry.faviconPath == null) {
                     targetEntry.faviconPath = lookupCachedFaviconForUrl(restoredUrl)
                 }
@@ -1207,40 +1483,14 @@ class BrowserTabManager(
             tab.thumbnail = targetEntry.thumbnail
             tab.isLoading = targetEntry.isLoading
             tab.progress = if (targetEntry.isLoading) targetEntry.progress else 100
-            if (tab.id == activeTabId) {
+            if (tab.id == activeTabId && isHostResumed) {
                 syncCookiePolicy(tab, liveWebView)
-                resumeEntryWebView(targetEntry)
+                resumeEntryWebView(targetEntry, forceRedraw = true)
             }
             tab.activePageVersion++
             syncNavigationFlags(tab)
         } else {
-            val recreated = createConfiguredWebView(tab, targetEntry)
-            targetEntry.webView = recreated
-            targetEntry.isLoading = true
-            targetEntry.progress = 10
-            targetEntry.hasCommittedContent = false
-            targetEntry.internalBackSteps = 0
-            targetEntry.isInternalHistoryNavigating = false
-            targetEntry.thumbnail = null
-            tab.isHomePage = false
-            tab.url = targetEntry.url
-            tab.title = targetEntry.title.ifBlank { UrlUtils.extractDisplayHost(targetEntry.url) }
-            tab.faviconPath = targetEntry.faviconPath ?: lookupCachedFaviconForUrl(targetEntry.url)
-            tab.thumbnail = null
-            tab.isLoading = true
-            tab.progress = 10
-            tab.activePageVersion++
-            if (tab.id == activeTabId) {
-                syncCookiePolicy(tab, recreated)
-                resumeEntryWebView(targetEntry)
-            } else {
-                pauseEntryWebView(targetEntry)
-            }
-            syncNavigationFlags(tab)
-            trimLiveWebViews(protectedTab = tab, protectedEntry = targetEntry)
-            if (targetEntry.url.isNotBlank()) {
-                recreated.loadUrl(targetEntry.url)
-            }
+            restoreEntryWebView(tab, targetEntry)
         }
     }
 
@@ -1261,9 +1511,13 @@ class BrowserTabManager(
         tab.faviconPath = restoredEntry.faviconPath ?: lookupCachedFaviconForUrl(restoredEntry.url)
         tab.isLoading = restoredEntry.isLoading
         tab.progress = if (restoredEntry.isLoading) restoredEntry.progress else 100
-        if (tab.id == activeTabId) {
+        if (tab.id == activeTabId && isHostResumed) {
+            if (restoredEntry.webView == null || restoredEntry.needsRestore) {
+                restoreEntryWebView(tab, restoredEntry)
+                return
+            }
             restoredEntry.webView?.let { syncCookiePolicy(tab, it) }
-            resumeEntryWebView(restoredEntry)
+            resumeEntryWebView(restoredEntry, forceRedraw = true)
         }
         tab.activePageVersion++
         syncNavigationFlags(tab)
@@ -1271,7 +1525,7 @@ class BrowserTabManager(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(tab: BrowserTab, entry: TabPageEntry): WebView {
-        return ObservableWebView(context).apply {
+        return ObservableWebView(webViewContext).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1379,7 +1633,7 @@ class BrowserTabManager(
                         return false
                     }
                     val handled = WebViewNavigationHelper.handleExternalScheme(
-                        context = context,
+                        context = webViewContext,
                         urlString = urlString,
                         view = view,
                         onMessage = onMessage,
@@ -1410,6 +1664,7 @@ class BrowserTabManager(
                             entry.faviconPath = lookupCachedFaviconForUrl(url)
                         }
                         entry.url = url
+                        updateEntryLastUrl(entry, url)
                     }
                     entry.isLoading = true
 
@@ -1429,6 +1684,7 @@ class BrowserTabManager(
                     super.onPageCommitVisible(view, url)
                     if (entry.webView !== view) return
                     entry.hasCommittedContent = true
+                    entry.renderCrashCount = 0
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -1436,10 +1692,12 @@ class BrowserTabManager(
                     if (entry.webView !== view) return
 
                     entry.hasCommittedContent = true
+                    entry.renderCrashCount = 0
                     entry.isInternalHistoryNavigating = false
                     entry.isReloading = false
                     if (!url.isNullOrBlank()) {
                         entry.url = url
+                        updateEntryLastUrl(entry, url)
                         if (entry.faviconPath == null) {
                             entry.faviconPath = lookupCachedFaviconForUrl(url)
                         }
@@ -1490,6 +1748,7 @@ class BrowserTabManager(
                         val oldHost = UrlUtils.extractNormalizedHost(entry.url)
                         val newHost = UrlUtils.extractNormalizedHost(url)
                         entry.url = url
+                        updateEntryLastUrl(entry, url)
                         if (oldHost != newHost || entry.faviconPath == null) {
                             entry.faviconPath = lookupCachedFaviconForUrl(url)
                         }
@@ -1518,9 +1777,9 @@ class BrowserTabManager(
                     if (failingUrl.isBlank()) return
                     val permissionRequester = onRequestLocalNetworkPermission ?: return
                     if (entry.localNetworkPromptedEpoch == tab.navigationEpoch) return
-                    if (LocalNetworkPermissionHelper.needsLocalNetworkPermission(context) &&
+                    if (LocalNetworkPermissionHelper.needsLocalNetworkPermission(webViewContext) &&
                         LocalNetworkPermissionHelper.isPossibleLocalNetworkError(
-                            context = context,
+                            context = webViewContext,
                             url = failingUrl,
                             description = error?.description,
                         )
@@ -1542,14 +1801,49 @@ class BrowserTabManager(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
-                    if (entry.webView !== view) return true
-                    val wasActiveVisible = tab.activeEntry === entry && !tab.isHomePage
-                    destroySingleEntryWebView(tab, entry)
-                    if (wasActiveVisible && entry.url.isNotBlank()) {
-                        switchToPageEntry(tab, tab.currentPageIndex, isNavigatingBack = false)
-                        onMessage("页面进程异常，已自动重新加载")
+                    if (isDestroyed || view == null || entry.webView !== view) {
+                        return true
+                    }
+                    WebViewConfigHelper.safeDestroyWebView(view, isRenderProcessGone = true)
+                    entry.webView = null
+                    entry.isWebViewPaused = false
+                    entry.isAudioMuted = false
+                    entry.isLoading = false
+                    entry.needsRestore = true
+
+                    val isForegroundActiveEntry =
+                        isHostResumed &&
+                            tab.id == activeTabId &&
+                            tab.activeEntry === entry &&
+                            !tab.isHomePage
+
+                    if (isForegroundActiveEntry) {
+                        val now = System.currentTimeMillis()
+                        if (now - entry.lastRenderCrashMs > RENDER_CRASH_WINDOW_MS) {
+                            entry.renderCrashCount = 0
+                        }
+                        entry.lastRenderCrashMs = now
+                        entry.renderCrashCount++
+
+                        val hasRecoverySource =
+                            entry.lastUrl.isNotBlank() ||
+                                entry.url.isNotBlank() ||
+                                (entry.savedState != null && !entry.savedState!!.isEmpty)
+
+                        if (entry.renderCrashCount <= MAX_AUTO_RENDER_RECOVERY && hasRecoverySource) {
+                            restoreEntryWebView(tab, entry)
+                            onMessage("页面渲染进程已重启，正在恢复页面")
+                        } else {
+                            tab.isLoading = false
+                            tab.activePageVersion++
+                            onMessage("页面进程异常，请点击刷新重试")
+                        }
                     } else {
-                        tab.activePageVersion++
+                        // 后台或非活跃标签页不立即重建，避免闪烁刷屏，切回时自动恢复
+                        if (tab.activeEntry === entry) {
+                            tab.isLoading = false
+                            tab.activePageVersion++
+                        }
                     }
                     return true
                 }
@@ -1626,7 +1920,7 @@ class BrowserTabManager(
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                 WebViewNavigationHelper.startDownload(
-                    context = context,
+                    context = webViewContext,
                     url = url,
                     userAgent = userAgent,
                     contentDisposition = contentDisposition,
@@ -1693,6 +1987,7 @@ class BrowserTabManager(
         if (settings.userAgentString != targetUa) {
             settings.userAgentString = targetUa
         }
+        settings.domStorageEnabled = true
         val targetCacheMode = if (tab.isIncognito) {
             WebSettings.LOAD_NO_CACHE
         } else {
@@ -1715,15 +2010,21 @@ class BrowserTabManager(
 
     private fun destroySingleEntryWebView(tab: BrowserTab, entry: TabPageEntry) {
         entry.webView?.let { wv ->
-            WebViewConfigHelper.safeDestroyWebView(wv, clearBrowsingHistory = tab.isIncognito)
+            WebViewConfigHelper.safeDestroyWebView(wv, isRenderProcessGone = false)
         }
         entry.webView = null
+        entry.savedState = null
+        entry.needsRestore = false
         entry.isWebViewPaused = false
         entry.isAudioMuted = false
         entry.internalBackSteps = 0
         entry.isInternalHistoryNavigating = false
         entry.isReloading = false
         entry.pausedAtMs = 0L
+        entry.renderCrashCount = 0
+        if (tab.isIncognito) {
+            entry.lastUrl = ""
+        }
     }
 
     private fun destroyTabPages(tab: BrowserTab) {
@@ -1737,8 +2038,10 @@ class BrowserTabManager(
     }
 
     companion object {
-        private const val STACKED_PAGE_TTL_MS = 5 * 60 * 1000L
-        private const val MAX_LIVE_WEBVIEWS_PER_TAB = 5
-        private const val MAX_TOTAL_LIVE_WEBVIEWS = 8
+        private const val STACKED_PAGE_TTL_MS = 60 * 60 * 1000L
+        private const val MAX_LIVE_WEBVIEWS_PER_TAB = 6
+        private const val MAX_TOTAL_LIVE_WEBVIEWS = 16
+        private const val RENDER_CRASH_WINDOW_MS = 10_000L
+        private const val MAX_AUTO_RENDER_RECOVERY = 3
     }
 }

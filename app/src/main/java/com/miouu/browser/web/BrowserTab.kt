@@ -1,5 +1,6 @@
 package com.miouu.browser.web
 
+import android.os.Bundle
 import android.webkit.WebView
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -13,12 +14,17 @@ import java.util.UUID
 internal class TabPageEntry(
     var webView: WebView?,
     var url: String = "",
+    var lastUrl: String = url,
     var title: String = "",
     var faviconPath: String? = null,
     var progress: Int = 0,
     var isLoading: Boolean = false,
     var hasCommittedContent: Boolean = false,
     var thumbnail: ImageBitmap? = null,
+    var savedState: Bundle? = null,
+    var needsRestore: Boolean = false,
+    var renderCrashCount: Int = 0,
+    var lastRenderCrashMs: Long = 0L,
     var isWebViewPaused: Boolean = false,
     var isAudioMuted: Boolean = false,
     var internalBackSteps: Int = 0,

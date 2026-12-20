@@ -101,6 +101,8 @@ class CustomTabActivity : ComponentActivity() {
     private var customFullscreenView by mutableStateOf<View?>(null)
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastPromptedLocalNetworkUrl: String? = null
+    private var lastKnownUrl: String = ""
+    private var webViewGeneration by mutableStateOf(0)
     private lateinit var downloadController: BrowserDownloadController
 
     private val hostDelegate = BrowserActivityHostDelegate(
@@ -172,10 +174,12 @@ class CustomTabActivity : ComponentActivity() {
                         isDarkToolbar = isDarkToolbar,
                         appName = appName,
                         fullscreenView = customFullscreenView,
+                        webViewGeneration = webViewGeneration,
                         onExitFullscreen = { exitFullscreen() },
                         onCreateWebView = { initialDesktopMode, onStateTransform ->
+                            val targetUrl = lastKnownUrl.ifBlank { config.initialUrl }
                             createConfiguredWebView(
-                                initialUrl = config.initialUrl,
+                                initialUrl = targetUrl,
                                 initialDesktopMode = initialDesktopMode,
                                 onStateTransform = onStateTransform,
                             )
@@ -284,6 +288,9 @@ class CustomTabActivity : ComponentActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
+                        lastKnownUrl = url
+                    }
                     onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
@@ -297,6 +304,9 @@ class CustomTabActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
+                        lastKnownUrl = url
+                    }
                     onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
@@ -315,6 +325,9 @@ class CustomTabActivity : ComponentActivity() {
                     isReload: Boolean,
                 ) {
                     super.doUpdateVisitedHistory(view, url, isReload)
+                    if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
+                        lastKnownUrl = url
+                    }
                     onStateTransform { prev ->
                         prev.copy(
                             url = url ?: prev.url,
@@ -354,10 +367,15 @@ class CustomTabActivity : ComponentActivity() {
                     detail: RenderProcessGoneDetail?,
                 ): Boolean {
                     if (view != null && view === webView) {
-                        WebViewConfigHelper.safeDestroyWebView(view)
+                        WebViewConfigHelper.safeDestroyWebView(view, isRenderProcessGone = true)
                         webView = null
-                        showToast("页面渲染异常，已自动关闭")
-                        closeCustomTab()
+                        if (!isFinishing && !isDestroyed && lastKnownUrl.isNotBlank()) {
+                            showToast("页面渲染进程已重启，正在恢复页面")
+                            webViewGeneration++
+                        } else {
+                            showToast("页面渲染异常，已自动关闭")
+                            closeCustomTab()
+                        }
                     }
                     // 始终返回 true，避免系统直接终止整个应用进程
                     return true
@@ -553,12 +571,19 @@ class CustomTabActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        webView?.onResume()
+        webView?.let { wv ->
+            runCatching { wv.resumeTimers() }
+            runCatching { wv.onResume() }
+            wv.invalidate()
+            wv.postInvalidateOnAnimation()
+        }
     }
 
     override fun onPause() {
         runCatching { CookieManager.getInstance().flush() }
-        webView?.onPause()
+        webView?.let { wv ->
+            runCatching { wv.onPause() }
+        }
         super.onPause()
     }
 
@@ -587,6 +612,7 @@ private fun CustomTabScreen(
     isDarkToolbar: Boolean,
     appName: String,
     fullscreenView: View?,
+    webViewGeneration: Int,
     onExitFullscreen: () -> Unit,
     onCreateWebView: (Boolean, ((CustomTabPageState) -> CustomTabPageState) -> Unit) -> WebView,
     onReloadRequest: (String) -> Unit,
@@ -684,16 +710,18 @@ private fun CustomTabScreen(
                     .background(BrowserColors.Background),
             ) {
                 if (isWebViewMounted) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = {
-                            onCreateWebView(isDesktopMode) { transform ->
-                                pageState = transform(pageState)
-                            }.also { created ->
-                                webViewInstance = created
-                            }
-                        },
-                    )
+                    androidx.compose.runtime.key(webViewGeneration) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = {
+                                onCreateWebView(isDesktopMode) { transform ->
+                                    pageState = transform(pageState)
+                                }.also { created ->
+                                    webViewInstance = created
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

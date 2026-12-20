@@ -1,6 +1,5 @@
 package com.miouu.browser.ui.browser
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -106,15 +104,15 @@ private fun BrowserMenuGridContent(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Row 1: 主页、历史记录、下载、设置
+        // 第 1 行：主页、历史记录、下载、设置
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Home,
                 label = "主页",
                 enabled = isOnWebPage,
@@ -124,7 +122,7 @@ private fun BrowserMenuGridContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.History,
                 label = "历史记录",
                 enabled = true,
@@ -134,7 +132,7 @@ private fun BrowserMenuGridContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Download,
                 label = "下载",
                 enabled = true,
@@ -144,7 +142,7 @@ private fun BrowserMenuGridContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Settings,
                 label = "设置",
                 enabled = true,
@@ -156,12 +154,12 @@ private fun BrowserMenuGridContent(
             )
         }
 
-        // Row 2: 添加收藏、桌面版、删除数据、退出
+        // 第 2 行：添加收藏、桌面版、删除数据、退出
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            MenuGridCard(
+            MenuGridItem(
                 icon = if (isBookmarked) BrowserIcons.BookmarkAdded else BrowserIcons.BookmarkAdd,
                 label = if (isBookmarked) "已收藏" else "添加收藏",
                 enabled = isOnWebPage,
@@ -171,18 +169,17 @@ private fun BrowserMenuGridContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Desktop,
                 label = if (isDesktopMode) "移动版" else "桌面版",
                 enabled = isOnWebPage,
-                highlighted = isOnWebPage && isDesktopMode,
                 onClick = {
                     onDismiss()
                     onToggleDesktopMode()
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Trash,
                 label = "删除数据",
                 enabled = true,
@@ -192,7 +189,7 @@ private fun BrowserMenuGridContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            MenuGridCard(
+            MenuGridItem(
                 icon = BrowserIcons.Exit,
                 label = "退出",
                 enabled = true,
@@ -209,56 +206,40 @@ private fun BrowserMenuGridContent(
 }
 
 @Composable
-private fun MenuGridCard(
+private fun MenuGridItem(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
-    highlighted: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (highlighted) BrowserColors.TextPrimary else BrowserColors.SurfaceMuted
-    val contentColor = when {
-        highlighted -> BrowserColors.Background
-        enabled -> BrowserColors.TextPrimary
-        else -> BrowserColors.TextDisabled
-    }
-    val borderColor = if (highlighted) BrowserColors.TextPrimary else BrowserColors.Border
+    val contentColor = if (enabled) BrowserColors.TextPrimary else BrowserColors.TextDisabled
 
-    Surface(
+    Column(
         modifier = modifier
-            .height(78.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = label,
-                color = contentColor,
-                fontSize = 11.sp,
-                lineHeight = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 11.sp,
+            lineHeight = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -270,7 +251,7 @@ private fun BrowserMenuGridPreview() {
             BrowserMenuGridContent(
                 isOnWebPage = true,
                 isBookmarked = false,
-                isDesktopMode = false,
+                isDesktopMode = true,
                 onDismiss = {},
                 onGoHome = {},
                 onOpenHistory = {},

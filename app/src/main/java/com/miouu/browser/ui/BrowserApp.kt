@@ -522,7 +522,8 @@ fun BrowserApp(
                     .weight(1f)
                     .fillMaxWidth(),
             ) { (tabId, isHomePage) ->
-                val tab = tabManager.tabs.firstOrNull { it.id == tabId } ?: activeTab
+                val matchedTab = tabManager.tabs.firstOrNull { it.id == tabId }
+                val tab = matchedTab ?: activeTab
                 if (isHomePage) {
                     HomeScreen(
                         searchEngine = searchEngine,
@@ -560,8 +561,8 @@ fun BrowserApp(
                         isTraditionalBottomBar = bottomBarStyle == BottomBarStyle.TRADITIONAL,
                     )
                 } else {
-                    val isLiveWebTab = tab.id == tabId && !tab.isHomePage
-                    val isEditingThisBar = isEditingAddress && isLiveWebTab && tab.id == activeTab.id
+                    val isLiveWebTab = matchedTab != null && !matchedTab.isHomePage
+                    val isEditingThisBar = isEditingAddress && isLiveWebTab && matchedTab.id == activeTab.id
                     val barSnapshot = remember { AddressBarSnapshot() }
                     var addressEditValue by remember(tab.id) { mutableStateOf(TextFieldValue("")) }
                     var hasEditedAddressInput by remember(tab.id) { mutableStateOf(false) }
@@ -643,11 +644,13 @@ fun BrowserApp(
                                 },
                                 update = { container ->
                                     pageVersion.let {
-                                        tabManager.syncTabWebViewsToContainer(
-                                            tab = tab,
-                                            container = container,
-                                            isActiveTab = tab.id == activeTab.id,
-                                        )
+                                        if (isLiveWebTab && matchedTab.id == activeTab.id) {
+                                            tabManager.syncTabWebViewsToContainer(
+                                                tab = matchedTab,
+                                                container = container,
+                                                isActiveTab = true,
+                                            )
+                                        }
                                     }
                                 },
                                 onRelease = { container ->
