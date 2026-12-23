@@ -25,7 +25,14 @@ import java.util.concurrent.atomic.AtomicLong
 object FaviconFetcher {
 
     private const val DIR_NAME = "favicons"
-    private const val ICON_VERSION = "v2"
+    private const val LEGACY_ICON_VERSION = "v2"
+    private const val ICON_VERSION = "v3"
+    private const val SOURCE_PAGE_EXTRACTED = "p"
+    private const val SOURCE_WEBVIEW_CALLBACK = "w"
+    private const val RANK_LEGACY_V1 = 0
+    private const val RANK_WEBVIEW_CALLBACK = 1
+    private const val RANK_LEGACY_V2 = 2
+    private const val RANK_PAGE_EXTRACTED = 3
     private const val OUTPUT_CANVAS_PX = 128
     private const val MAX_DECODE_DIMENSION_PX = 512
     private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
@@ -35,23 +42,79 @@ object FaviconFetcher {
     private const val MAX_REDIRECTS = 5
     private const val HIGH_RES_ENOUGH_PX = 96
 
-    private val QUALITY_REGEX = Regex("_${ICON_VERSION}_s(\\d+)_")
+    private val V2_META_REGEX = Regex("_${LEGACY_ICON_VERSION}_s(\\d+)_(\\d+)_(\\d+)\\.png$", RegexOption.IGNORE_CASE)
+    private val V3_META_REGEX = Regex(
+        "_${ICON_VERSION}_([pw])_s(\\d+)_c([0-9a-f]+)_(\\d+)_(\\d+)\\.png$",
+        RegexOption.IGNORE_CASE,
+    )
     private val fileSequence = AtomicLong(0L)
 
-    fun parseIconQuality(iconPath: String?): Int {
-        if (iconPath.isNullOrBlank()) return 0
+    private data class IconMeta(
+        val rank: Int,
+        val quality: Int,
+        val contentHash: String?,
+        val timestamp: Long,
+        val seq: Long,
+    )
+
+    private fun parseIconMeta(iconPath: String?): IconMeta {
+        if (iconPath.isNullOrBlank()) {
+            return IconMeta(RANK_LEGACY_V1, 0, null, 0L, 0L)
+        }
         val name = File(iconPath).name
-        val match = QUALITY_REGEX.find(name) ?: return 0
-        return match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
+        V3_META_REGEX.find(name)?.let { match ->
+            val rank = if (match.groupValues[1].equals(SOURCE_PAGE_EXTRACTED, ignoreCase = true)) {
+                RANK_PAGE_EXTRACTED
+            } else {
+                RANK_WEBVIEW_CALLBACK
+            }
+            return IconMeta(
+                rank = rank,
+                quality = match.groupValues[2].toIntOrNull() ?: 0,
+                contentHash = match.groupValues[3].lowercase(),
+                timestamp = match.groupValues[4].toLongOrNull() ?: 0L,
+                seq = match.groupValues[5].toLongOrNull() ?: 0L,
+            )
+        }
+        V2_META_REGEX.find(name)?.let { match ->
+            return IconMeta(
+                rank = RANK_LEGACY_V2,
+                quality = match.groupValues[1].toIntOrNull() ?: 0,
+                contentHash = null,
+                timestamp = match.groupValues[2].toLongOrNull() ?: 0L,
+                seq = match.groupValues[3].toLongOrNull() ?: 0L,
+            )
+        }
+        return IconMeta(RANK_LEGACY_V1, 0, null, 0L, 0L)
     }
+
+    private fun compareFreshness(candidate: IconMeta, current: IconMeta): Int {
+        val timeDiff = candidate.timestamp.compareTo(current.timestamp)
+        if (timeDiff != 0) return timeDiff
+        return candidate.seq.compareTo(current.seq)
+    }
+
+    fun parseIconQuality(iconPath: String?): Int = parseIconMeta(iconPath).quality
 
     fun shouldReplaceIcon(existingPath: String?, newPath: String): Boolean {
         if (existingPath.isNullOrBlank() || !File(existingPath).exists()) return true
         if (existingPath == newPath) return false
-        val existingQuality = parseIconQuality(existingPath)
-        val newQuality = parseIconQuality(newPath)
-        // 总是升级旧版 v1 图标（quality == 0）；绝不将高清 v2 图标降级
-        return existingQuality == 0 || newQuality >= existingQuality
+        val existing = parseIconMeta(existingPath)
+        val candidate = parseIconMeta(newPath)
+        // 内容完全一致时避免无谓落盘与刷新；仅在来源等级提升时升级元数据
+        if (existing.contentHash != null && existing.contentHash == candidate.contentHash) {
+            return candidate.rank > existing.rank
+        }
+        if (candidate.rank != existing.rank) {
+            return candidate.rank > existing.rank
+        }
+        return if (candidate.rank == RANK_PAGE_EXTRACTED) {
+            // 与桌面浏览器一致：网页端重新抓取的图标只要内容变化即以最新结果为准（允许分辨率变小）
+            compareFreshness(candidate, existing) > 0
+        } else {
+            // 回退来源（如 WebView onReceivedIcon）及旧版缓存不主动降级
+            candidate.quality >= existing.quality
+        }
     }
 
     fun deleteFileQuietly(path: String?) {
@@ -111,39 +174,70 @@ object FaviconFetcher {
     }
 
     private fun isBetterCachedFile(candidate: File, current: File): Boolean {
-        val candidateQuality = parseIconQuality(candidate.absolutePath)
-        val currentQuality = parseIconQuality(current.absolutePath)
-        if (candidateQuality != currentQuality) {
-            return candidateQuality > currentQuality
+        val candidateMeta = parseIconMeta(candidate.absolutePath)
+        val currentMeta = parseIconMeta(current.absolutePath)
+        if (candidateMeta.rank != currentMeta.rank) {
+            return candidateMeta.rank > currentMeta.rank
+        }
+        if (candidateMeta.rank == RANK_PAGE_EXTRACTED) {
+            val freshness = compareFreshness(candidateMeta, currentMeta)
+            if (freshness != 0) return freshness > 0
+            return candidate.lastModified() > current.lastModified()
+        }
+        if (candidateMeta.quality != currentMeta.quality) {
+            return candidateMeta.quality > currentMeta.quality
         }
         return candidate.lastModified() > current.lastModified()
     }
 
-    fun saveDataUrlIcon(context: Context, pageUrl: String, dataUrl: String): String? {
+    fun saveDataUrlIcon(
+        context: Context,
+        pageUrl: String,
+        dataUrl: String,
+        isPageExtracted: Boolean = true,
+    ): String? {
         val bitmap = decodeDataUriBitmap(dataUrl) ?: return null
         return try {
             val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { pageUrl }
-            saveBitmap(context, baseHost, bitmap)
+            saveBitmap(context, baseHost, bitmap, isPageExtracted = isPageExtracted)
         } finally {
             bitmap.recycle()
         }
     }
 
-    fun saveBitmap(context: Context, key: String, bitmap: Bitmap): String? {
+    fun saveBitmap(
+        context: Context,
+        key: String,
+        bitmap: Bitmap,
+        isPageExtracted: Boolean = false,
+    ): String? {
         if (bitmap.width <= 0 || bitmap.height <= 0) return null
         return runCatching {
             val dir = File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
             val hash = sha256(key)
             val sourceQuality = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
-            val uniqueSuffix = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}"
-            val targetFile = File(dir, "${hash}_${ICON_VERSION}_s${sourceQuality}_${uniqueSuffix}.png")
-            val tempFile = File(dir, ".tmp_${targetFile.name}")
+            val sourceCode = if (isPageExtracted) SOURCE_PAGE_EXTRACTED else SOURCE_WEBVIEW_CALLBACK
             val normalized = normalizeIconBitmap(bitmap)
-            try {
-                FileOutputStream(tempFile).use { out ->
+            val pngBytes = try {
+                ByteArrayOutputStream().use { out ->
                     check(normalized.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         "PNG compress failed"
                     }
+                    out.toByteArray()
+                }
+            } finally {
+                normalized.recycle()
+            }
+            val contentHash = sha256Hex(pngBytes, 12)
+            val uniqueSuffix = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}"
+            val targetFile = File(
+                dir,
+                "${hash}_${ICON_VERSION}_${sourceCode}_s${sourceQuality}_c${contentHash}_${uniqueSuffix}.png",
+            )
+            val tempFile = File(dir, ".tmp_${targetFile.name}")
+            try {
+                FileOutputStream(tempFile).use { out ->
+                    out.write(pngBytes)
                     out.fd.sync()
                 }
                 if (!tempFile.renameTo(targetFile)) {
@@ -154,8 +248,6 @@ object FaviconFetcher {
                 tempFile.delete()
                 targetFile.delete()
                 throw e
-            } finally {
-                normalized.recycle()
             }
             // 不在此处删除旧图标，由 BrowserStorage 在持久化新路径后统一清理
             targetFile.absolutePath
@@ -165,58 +257,101 @@ object FaviconFetcher {
     fun fetchAndSaveBestIcon(
         context: Context,
         pageUrl: String,
-        candidateUrls: List<String>,
+        pageIconUrls: List<String>,
+        touchIconUrls: List<String> = emptyList(),
         userAgent: String? = null,
         sendCookies: Boolean = true,
     ): String? {
         val baseHost = UrlUtils.extractNormalizedHost(pageUrl).ifBlank { pageUrl }
-        val resolvedCandidates = buildList {
-            candidateUrls.forEach { raw ->
-                resolveCandidateUrl(pageUrl, raw)?.let { add(it) }
+        val origin = runCatching {
+            val parsed = URL(pageUrl)
+            "${parsed.protocol}://${parsed.authority}"
+        }.getOrNull()
+
+        // 与桌面浏览器一致：
+        // 1. 优先使用页面声明的 <link rel="icon"> / <link rel="shortcut icon">
+        val declaredIconCandidates = resolveDistinctCandidates(pageUrl, pageIconUrls)
+        if (declaredIconCandidates.isNotEmpty()) {
+            val chosen = fetchBestFromTier(declaredIconCandidates, pageUrl, userAgent, sendCookies)
+            if (chosen != null) {
+                return saveAndRecycle(context, baseHost, chosen)
             }
-            runCatching {
-                val parsed = URL(pageUrl)
-                val origin = "${parsed.protocol}://${parsed.authority}"
+        }
+
+        // 2. 未声明或全部失败时，尝试同源 /favicon.ico
+        if (origin != null) {
+            val chosen = fetchBestFromTier(listOf("$origin/favicon.ico"), pageUrl, userAgent, sendCookies)
+            if (chosen != null) {
+                return saveAndRecycle(context, baseHost, chosen)
+            }
+        }
+
+        // 3. 最后才回退到 <link rel="apple-touch-icon"> 与根目录 apple-touch-icon*.png
+        val touchCandidates = buildList {
+            addAll(resolveDistinctCandidates(pageUrl, touchIconUrls))
+            if (origin != null) {
                 add("$origin/apple-touch-icon.png")
                 add("$origin/apple-touch-icon-precomposed.png")
-                add("$origin/favicon.ico")
             }
         }.distinct().take(MAX_CANDIDATES_TO_TRY)
+        if (touchCandidates.isNotEmpty()) {
+            val chosen = fetchBestFromTier(touchCandidates, pageUrl, userAgent, sendCookies)
+            if (chosen != null) {
+                return saveAndRecycle(context, baseHost, chosen)
+            }
+        }
 
+        return null
+    }
+
+    private fun resolveDistinctCandidates(pageUrl: String, rawUrls: List<String>): List<String> =
+        rawUrls.mapNotNull { resolveCandidateUrl(pageUrl, it) }
+            .distinct()
+            .take(MAX_CANDIDATES_TO_TRY)
+
+    private fun fetchBestFromTier(
+        candidates: List<String>,
+        pageUrl: String,
+        userAgent: String?,
+        sendCookies: Boolean,
+    ): Bitmap? {
         var bestBitmap: Bitmap? = null
         var bestScore = -1
+        for (iconUrl in candidates) {
+            if (Thread.currentThread().isInterrupted) break
+            val bitmap = if (iconUrl.startsWith("data:", ignoreCase = true)) {
+                decodeDataUriBitmap(iconUrl)
+            } else {
+                downloadBitmap(iconUrl, pageUrl, userAgent, sendCookies)
+            } ?: continue
+            val minSide = minOf(bitmap.width, bitmap.height)
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            val aspectPenalty = if (maxSide > minSide * 2) -40 else 0
+            val score = minSide + aspectPenalty
 
-        try {
-            for (iconUrl in resolvedCandidates) {
-                if (Thread.currentThread().isInterrupted) break
-                val bitmap = if (iconUrl.startsWith("data:", ignoreCase = true)) {
-                    decodeDataUriBitmap(iconUrl)
-                } else {
-                    downloadBitmap(iconUrl, pageUrl, userAgent, sendCookies)
-                } ?: continue
-                val minSide = minOf(bitmap.width, bitmap.height)
-                val maxSide = maxOf(bitmap.width, bitmap.height)
-                val aspectPenalty = if (maxSide > minSide * 2) -40 else 0
-                val score = minSide + aspectPenalty
-
-                if (score > bestScore) {
-                    bestBitmap?.recycle()
-                    bestBitmap = bitmap
-                    bestScore = score
-                } else {
-                    bitmap.recycle()
-                }
-
-                if (minSide >= HIGH_RES_ENOUGH_PX && aspectPenalty == 0) {
-                    break
-                }
+            if (score > bestScore) {
+                bestBitmap?.recycle()
+                bestBitmap = bitmap
+                bestScore = score
+            } else {
+                bitmap.recycle()
             }
 
-            val chosen = bestBitmap ?: return null
-            return saveBitmap(context, baseHost, chosen)
-        } finally {
-            bestBitmap?.recycle()
+            if (minSide >= HIGH_RES_ENOUGH_PX && aspectPenalty == 0) {
+                break
+            }
         }
+        return bestBitmap
+    }
+
+    private fun saveAndRecycle(
+        context: Context,
+        baseHost: String,
+        bitmap: Bitmap,
+    ): String? = try {
+        saveBitmap(context, baseHost, bitmap, isPageExtracted = true)
+    } finally {
+        bitmap.recycle()
     }
 
     private fun decodeDataUriBitmap(dataUrl: String): Bitmap? {
@@ -379,6 +514,7 @@ object FaviconFetcher {
                 conn.connectTimeout = CONNECT_TIMEOUT_MS
                 conn.readTimeout = READ_TIMEOUT_MS
                 conn.instanceFollowRedirects = false
+                conn.useCaches = false
                 if (!userAgent.isNullOrBlank()) {
                     conn.setRequestProperty("User-Agent", userAgent)
                 }
@@ -434,8 +570,10 @@ object FaviconFetcher {
         return output.toByteArray().takeIf { it.isNotEmpty() }
     }
 
-    private fun sha256(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    private fun sha256(input: String): String = sha256Hex(input.toByteArray(), 24)
+
+    private fun sha256Hex(bytes: ByteArray, length: Int): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }.take(length)
     }
 }

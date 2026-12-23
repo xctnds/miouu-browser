@@ -11,8 +11,9 @@ import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 
 private data class ExtractedFavicons(
-    val rasterUrls: List<String>,
-    val svgUrls: List<String>,
+    val iconSvgUrls: List<String>,
+    val iconRasterUrls: List<String>,
+    val touchIconUrls: List<String>,
 )
 
 /**
@@ -49,7 +50,7 @@ internal class WebViewFaviconExtractor(
         runCatching {
             ioExecutor.execute {
                 val savedPath = try {
-                    FaviconFetcher.saveBitmap(appContext, key, copy)
+                    FaviconFetcher.saveBitmap(appContext, key, copy, isPageExtracted = false)
                 } finally {
                     copy.recycle()
                 }
@@ -78,35 +79,65 @@ internal class WebViewFaviconExtractor(
             if (!isEntryStillValid(tab, entry, webView, requestEpoch)) {
                 return@evaluateJavascript
             }
-            val (rasterUrls, svgUrls) = parseExtractedFavicons(rawResult)
-            runCatching {
-                ioExecutor.execute {
-                    val savedPath = FaviconFetcher.fetchAndSaveBestIcon(
-                        context = appContext,
+            val extracted = parseExtractedFavicons(rawResult)
+            val fallbackToRaster: () -> Unit = {
+                if (isEntryStillValid(tab, entry, webView, requestEpoch)) {
+                    fetchAndSaveRasterFavicon(
+                        tab = tab,
+                        entry = entry,
+                        bookmarkId = bookmarkId,
                         pageUrl = pageUrl,
-                        candidateUrls = rasterUrls,
                         userAgent = userAgent,
                         sendCookies = !tab.isIncognito,
+                        pageIconUrls = extracted.iconRasterUrls,
+                        touchIconUrls = extracted.touchIconUrls,
+                        requestEpoch = requestEpoch,
                     )
-                    val rasterQuality = FaviconFetcher.parseIconQuality(savedPath)
+                }
+            }
+            // 与桌面浏览器一致：页面显式声明 SVG <link rel="icon"> 时优先渲染，
+            // 渲染失败/超时/跨域受限再回退到 <link rel="icon"> 栅格图、/favicon.ico、apple-touch-icon。
+            if (extracted.iconSvgUrls.isNotEmpty()) {
+                renderSvgFaviconsInWebView(
+                    tab = tab,
+                    entry = entry,
+                    webView = webView,
+                    bookmarkId = bookmarkId,
+                    pageUrl = pageUrl,
+                    svgUrls = extracted.iconSvgUrls,
+                    requestEpoch = requestEpoch,
+                    onFallback = fallbackToRaster,
+                )
+            } else {
+                fallbackToRaster()
+            }
+        }
+    }
+
+    private fun fetchAndSaveRasterFavicon(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        bookmarkId: String?,
+        pageUrl: String,
+        userAgent: String?,
+        sendCookies: Boolean,
+        pageIconUrls: List<String>,
+        touchIconUrls: List<String>,
+        requestEpoch: Int,
+    ) {
+        runCatching {
+            ioExecutor.execute {
+                val savedPath = FaviconFetcher.fetchAndSaveBestIcon(
+                    context = appContext,
+                    pageUrl = pageUrl,
+                    pageIconUrls = pageIconUrls,
+                    touchIconUrls = touchIconUrls,
+                    userAgent = userAgent,
+                    sendCookies = sendCookies,
+                )
+                if (savedPath != null) {
                     mainHandler.post {
-                        if (savedPath != null) {
-                            onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)
-                        }
-                        if ((savedPath == null || rasterQuality < 64) &&
-                            svgUrls.isNotEmpty() &&
-                            isEntryStillValid(tab, entry, webView, requestEpoch)
-                        ) {
-                            renderSvgFaviconsInWebView(
-                                tab = tab,
-                                entry = entry,
-                                webView = webView,
-                                bookmarkId = bookmarkId,
-                                pageUrl = pageUrl,
-                                svgUrls = svgUrls,
-                                requestEpoch = requestEpoch,
-                            )
-                        }
+                        onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)
                     }
                 }
             }
@@ -121,6 +152,7 @@ internal class WebViewFaviconExtractor(
         pageUrl: String,
         svgUrls: List<String>,
         requestEpoch: Int,
+        onFallback: () -> Unit,
     ) {
         val urlsJson = JSONArray(svgUrls.take(3)).toString()
         val js = """
@@ -195,13 +227,13 @@ internal class WebViewFaviconExtractor(
                 if (/^data:/i.test(u)) {
                   renderFromSrc(normalizeDataSvg(u), function() { tryIndex(i + 1); });
                 } else {
-                  fetch(u, { credentials: 'include' })
+                  fetch(u, { credentials: 'include', cache: 'no-cache' })
                     .then(function(resp) {
                       if (!resp.ok) throw new Error('status');
                       return resp.text();
                     })
                     .then(function(text) {
-                      if (!text || text.indexOf('<svg') === -1) throw new Error('not svg');
+                      if (!text || !/<svg\b/i.test(text)) throw new Error('not svg');
                       var dataSrc = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ensureSvgDimensions(text));
                       renderFromSrc(dataSrc, function() { tryIndex(i + 1); });
                     })
@@ -222,6 +254,7 @@ internal class WebViewFaviconExtractor(
             pageUrl = pageUrl,
             requestEpoch = requestEpoch,
             attempt = 0,
+            onFallback = onFallback,
         )
     }
 
@@ -233,13 +266,15 @@ internal class WebViewFaviconExtractor(
         pageUrl: String,
         requestEpoch: Int,
         attempt: Int,
+        onFallback: () -> Unit,
     ) {
         val delayMs = when (attempt) {
             0 -> 250L
             1 -> 500L
-            else -> 800L
+            2 -> 800L
+            else -> 1200L
         }
-        val isLastAttempt = attempt >= 2
+        val isLastAttempt = attempt >= 3
         webView.postDelayed({
             if (!isEntryStillValid(tab, entry, webView, requestEpoch)) {
                 return@postDelayed
@@ -264,21 +299,42 @@ internal class WebViewFaviconExtractor(
                 val result = decodeJsString(rawResult)
                 when {
                     result == "PENDING" && !isLastAttempt -> {
-                        pollRenderedSvgFavicon(tab, entry, webView, bookmarkId, pageUrl, requestEpoch, attempt + 1)
+                        pollRenderedSvgFavicon(
+                            tab = tab,
+                            entry = entry,
+                            webView = webView,
+                            bookmarkId = bookmarkId,
+                            pageUrl = pageUrl,
+                            requestEpoch = requestEpoch,
+                            attempt = attempt + 1,
+                            onFallback = onFallback,
+                        )
                     }
                     result != null &&
                         result.startsWith("data:image/png;base64,", ignoreCase = true) &&
                         result.length <= MAX_DATA_URL_LENGTH -> {
                         runCatching {
                             ioExecutor.execute {
-                                val savedPath = FaviconFetcher.saveDataUrlIcon(appContext, pageUrl, result)
-                                if (savedPath != null) {
-                                    mainHandler.post {
+                                val savedPath = FaviconFetcher.saveDataUrlIcon(
+                                    context = appContext,
+                                    pageUrl = pageUrl,
+                                    dataUrl = result,
+                                    isPageExtracted = true,
+                                )
+                                mainHandler.post {
+                                    if (savedPath != null) {
                                         onIconSaved(tab, entry, bookmarkId, pageUrl, savedPath, requestEpoch)
+                                    } else {
+                                        onFallback()
                                     }
                                 }
                             }
+                        }.onFailure {
+                            onFallback()
                         }
+                    }
+                    else -> {
+                        onFallback()
                     }
                 }
             }
@@ -309,31 +365,26 @@ internal class WebViewFaviconExtractor(
 
     private fun parseExtractedFavicons(rawResult: String?): ExtractedFavicons {
         if (rawResult.isNullOrBlank() || rawResult == "null") {
-            return ExtractedFavicons(emptyList(), emptyList())
+            return ExtractedFavicons(emptyList(), emptyList(), emptyList())
         }
         return runCatching {
             val unescaped = decodeJsString(rawResult) ?: rawResult
             val obj = JSONObject(unescaped)
-            val rasterArray = obj.optJSONArray("raster")
-            val svgArray = obj.optJSONArray("svg")
-            val raster = buildList {
-                if (rasterArray != null) {
-                    for (i in 0 until rasterArray.length()) {
-                        val item = rasterArray.optString(i).trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
+            ExtractedFavicons(
+                iconSvgUrls = readUrlArray(obj.optJSONArray("iconSvg")),
+                iconRasterUrls = readUrlArray(obj.optJSONArray("iconRaster")),
+                touchIconUrls = readUrlArray(obj.optJSONArray("touchIcons")),
+            )
+        }.getOrDefault(ExtractedFavicons(emptyList(), emptyList(), emptyList()))
+    }
+
+    private fun readUrlArray(array: JSONArray?): List<String> = buildList {
+        if (array != null) {
+            for (i in 0 until array.length()) {
+                val item = array.optString(i).trim()
+                if (item.isNotEmpty()) add(item)
             }
-            val svg = buildList {
-                if (svgArray != null) {
-                    for (i in 0 until svgArray.length()) {
-                        val item = svgArray.optString(i).trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
-            }
-            ExtractedFavicons(rasterUrls = raster, svgUrls = svg)
-        }.getOrDefault(ExtractedFavicons(emptyList(), emptyList()))
+        }
     }
 
     companion object {
@@ -341,25 +392,31 @@ internal class WebViewFaviconExtractor(
 
         private const val FAVICON_EXTRACT_JS =
             "(function(){" +
-                "var raster=[];var svg=[];" +
+                "var iconSvg=[];var iconRaster=[];var touchIcons=[];" +
                 "document.querySelectorAll('link[rel]').forEach(function(el){" +
-                "var rel=(el.getAttribute('rel')||'').toLowerCase();" +
-                "if(rel.indexOf('icon')===-1||!el.href)return;" +
+                "var rawHref=(el.getAttribute('href')||'').trim();" +
+                "if(!rawHref||!el.href)return;" +
+                "var tokens=(el.getAttribute('rel')||'').toLowerCase().trim().split(/\\s+/);" +
+                "var isTouch=tokens.indexOf('apple-touch-icon')!==-1||tokens.indexOf('apple-touch-icon-precomposed')!==-1;" +
+                "var isStandard=tokens.indexOf('icon')!==-1;" +
+                "if(!isStandard&&!isTouch)return;" +
                 "var href=el.href;" +
                 "var type=(el.getAttribute('type')||'').toLowerCase();" +
                 "var lowerHref=href.toLowerCase();" +
-                "var isSvg=type.indexOf('svg')!==-1||lowerHref.indexOf('data:image/svg+xml')===0||lowerHref.split('?')[0].endsWith('.svg');" +
-                "var score=rel.indexOf('apple-touch-icon')!==-1?1000:0;" +
+                "var isSvg=type.indexOf('svg')!==-1||lowerHref.indexOf('data:image/svg+xml')===0||lowerHref.split('?')[0].split('#')[0].endsWith('.svg');" +
+                "var score=0;" +
                 "var sizes=(el.getAttribute('sizes')||'').toLowerCase();" +
                 "var m=sizes.match(/(\\d+)x(\\d+)/);" +
-                "if(m){score+=Math.max(parseInt(m[1],10)||0,parseInt(m[2],10)||0);}" +
-                "(isSvg?svg:raster).push({href:href,score:score});" +
+                "if(m){score=Math.max(parseInt(m[1],10)||0,parseInt(m[2],10)||0);}" +
+                "if(isStandard){(isSvg?iconSvg:iconRaster).push({href:href,score:score});}" +
+                "else if(isTouch&&!isSvg){touchIcons.push({href:href,score:score});}" +
                 "});" +
-                "raster.sort(function(a,b){return b.score-a.score;});" +
-                "svg.sort(function(a,b){return b.score-a.score;});" +
-                "var rUrls=[];raster.forEach(function(it){if(rUrls.indexOf(it.href)===-1)rUrls.push(it.href);});" +
-                "var sUrls=[];svg.forEach(function(it){if(sUrls.indexOf(it.href)===-1)sUrls.push(it.href);});" +
-                "return JSON.stringify({raster:rUrls,svg:sUrls});" +
+                "function collect(arr){" +
+                "arr.sort(function(a,b){return b.score-a.score;});" +
+                "var out=[];arr.forEach(function(it){if(out.indexOf(it.href)===-1)out.push(it.href);});" +
+                "return out;" +
+                "}" +
+                "return JSON.stringify({iconSvg:collect(iconSvg),iconRaster:collect(iconRaster),touchIcons:collect(touchIcons)});" +
                 "})();"
     }
 }
