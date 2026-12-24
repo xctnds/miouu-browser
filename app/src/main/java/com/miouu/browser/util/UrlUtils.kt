@@ -117,6 +117,55 @@ object UrlUtils {
         return searchEngine.buildSearchUrl(trimmed)
     }
 
+    private val EMBEDDED_URL_REGEX = Regex(
+        """(https?://[^\s<>"'()（）\[\]【】《》“”‘’]+|www\.[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(:[0-9]{1,5})?(/[^\s<>"'()（）\[\]【】《》“”‘’]*)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EMAIL_ONLY_REGEX = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]+$""")
+    private val PURE_NUMBER_OR_VERSION_REGEX = Regex("""^\d+(\.\d+)+$""")
+
+    /**
+     * Extracts a navigable HTTP/HTTPS URL from user-selected web text, or returns null when
+     * the selection does not look like a URL.
+     */
+    fun extractUrlFromSelectedText(rawText: String): String? {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2048) return null
+
+        val cleaned = trimmed
+            .trimStart('(', '（', '[', '【', '<', '《', '"', '\'', '“', '‘')
+            .trimEnd(')', '）', ']', '】', '>', '》', '"', '\'', '”', '’', '.', ',', ';', ':', '!', '?', '，', '。', '；', '：', '！', '？')
+            .trim()
+
+        if (cleaned.isNotEmpty() && !cleaned.any { it.isWhitespace() }) {
+            if (EMAIL_ONLY_REGEX.matches(cleaned) || PURE_NUMBER_OR_VERSION_REGEX.matches(cleaned)) {
+                return null
+            }
+            if (isHttpOrHttpsUrl(cleaned)) {
+                return cleaned
+            }
+            if (LOCALHOST_OR_IP_REGEX.matches(cleaned)) {
+                return "http://$cleaned"
+            }
+            if (Patterns.WEB_URL.matcher(cleaned).matches()) {
+                val candidateHttp = "http://$cleaned"
+                return if (isLocalNetworkUrl(candidateHttp)) candidateHttp else "https://$cleaned"
+            }
+        }
+
+        // 若选中内容包含少量附带文字（如“地址：https://...”），尝试提取其中的明确网址
+        if (trimmed.length <= 300) {
+            val match = EMBEDDED_URL_REGEX.find(trimmed)?.value
+                ?.trimEnd('.', ',', ';', ':', '!', '?', ')', '）', ']', '】', '>', '》', '"', '\'', '”', '’', '，', '。', '；', '：', '！', '？')
+                ?.trim()
+            if (!match.isNullOrEmpty() && !EMAIL_ONLY_REGEX.matches(match)) {
+                return if (isHttpOrHttpsUrl(match)) match else "https://$match"
+            }
+        }
+
+        return null
+    }
+
     /**
      * Returns true when the URL points to a LAN/router/loopback host that requires
      * Android 17's `ACCESS_LOCAL_NETWORK` permission.

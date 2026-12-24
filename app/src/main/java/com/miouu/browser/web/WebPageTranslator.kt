@@ -25,7 +25,7 @@ internal sealed interface TranslateResult {
     data class Success(val translatedCount: Int) : TranslateResult
     data object NothingToTranslate : TranslateResult
     data object Cancelled : TranslateResult
-    data class Failure(val message: String) : TranslateResult
+    data object Failure : TranslateResult
 }
 
 /**
@@ -107,13 +107,11 @@ internal object WebPageTranslator {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (appliedCount > 0) {
                     return TranslateResult.Success(appliedCount)
                 }
-                return TranslateResult.Failure(
-                    e.message?.takeIf { it.isNotBlank() } ?: "翻译请求失败"
-                )
+                return TranslateResult.Failure
             }
 
             if (!isStillValid()) return TranslateResult.Cancelled

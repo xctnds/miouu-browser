@@ -87,6 +87,7 @@ class BrowserTabManager(
 
     var onAutoTranslateRequested: ((tab: BrowserTab, requestEpoch: Int) -> Unit)? = null
     var onCancelTranslateRequested: ((tab: BrowserTab) -> Unit)? = null
+    var onSearchSelectedText: ((query: String, incognito: Boolean) -> Unit)? = null
     private val autoTranslateHosts = mutableSetOf<String>()
 
     fun dismissContextMenu() {
@@ -1693,6 +1694,21 @@ class BrowserTabManager(
                     handlePullRefreshCancel(tab)
                 }
             }
+            onOpenSelectedUrl = { url ->
+                if (!isDestroyed && UrlUtils.isHttpOrHttpsUrl(url)) {
+                    createNewTab(
+                        initialUrl = url,
+                        switchToNew = true,
+                        incognito = tab.isIncognito,
+                    )
+                }
+            }
+            onSearchSelectedText = { query ->
+                if (!isDestroyed && query.isNotBlank()) {
+                    this@BrowserTabManager.onSearchSelectedText?.invoke(query, tab.isIncognito)
+                }
+            }
+            onSelectionMessage = { msg -> onMessage(msg) }
 
             // 不注入 addJavascriptInterface，保持 Chromium WebView BFCache 资格
             if (defaultMobileUserAgent == null) {

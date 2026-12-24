@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -64,14 +63,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.miouu.browser.BrowserActivityHostDelegate
-import com.miouu.browser.BrowserForegroundState
 import com.miouu.browser.MainActivity
 import com.miouu.browser.R
 import com.miouu.browser.download.BrowserDownloadController
@@ -124,12 +121,6 @@ class CustomTabActivity : ComponentActivity() {
         val config = CustomTabConfig.fromIntent(intent)
         if (config == null) {
             finish()
-            return
-        }
-
-        if (shouldRedirectToMainBrowser(intent)) {
-            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
-            redirectToMainBrowser(config.initialUrl)
             return
         }
 
@@ -275,10 +266,6 @@ class CustomTabActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val nextUrl = CustomTabConfig.fromIntent(intent)?.initialUrl ?: return
-        if (shouldRedirectToMainBrowser(intent)) {
-            redirectToMainBrowser(nextUrl)
-            return
-        }
         lastPromptedLocalNetworkUrl = null
         val view = webView ?: return
         loadUrlWithLocalNetworkCheck(view, nextUrl)
@@ -571,54 +558,6 @@ class CustomTabActivity : ComponentActivity() {
         hostDelegate.exitFullscreenWindow()
     }
 
-    private fun shouldRedirectToMainBrowser(intent: Intent?): Boolean {
-        if (intent == null) return false
-        // 明确携带 CustomTabsSession 的请求属于外部应用的 Custom Tab 调用
-        if (intent.hasExtra(CustomTabsIntent.EXTRA_SESSION)) return false
-
-        // 显式由浏览器自身发起（如网页选中链接文本点击“打开”）
-        if (callingPackage == packageName) return true
-        val refHost = referrer
-            ?.takeIf { it.scheme.equals("android-app", ignoreCase = true) }
-            ?.host
-        if (refHost == packageName) return true
-
-        // 浏览器正在前台（或刚切出不久），且由系统剪贴板/系统 UI/输入法/无明确第三方来源发起
-        if (BrowserForegroundState.isMainInForeground()) {
-            val defaultImePkg = getDefaultImePackageName()
-            if (refHost.isNullOrBlank() ||
-                refHost == "android" ||
-                refHost == "com.android.systemui" ||
-                refHost.contains("clipboard", ignoreCase = true) ||
-                (!defaultImePkg.isNullOrBlank() && refHost == defaultImePkg)
-            ) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun getDefaultImePackageName(): String? {
-        return runCatching {
-            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-                ?.substringBefore('/')
-                ?.takeIf { it.isNotBlank() }
-        }.getOrNull()
-    }
-
-    private fun redirectToMainBrowser(url: String) {
-        val mainIntent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            data = url.toUri()
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(EXTRA_FORCE_NEW_TAB, true)
-            putExtra(EXTRA_PRESERVE_CURRENT_MODE, true)
-        }
-        startActivity(mainIntent)
-        closeCustomTab()
-        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
-    }
-
     private fun openUrlInMainNewTab(url: String) {
         val targetUrl = url.takeIf { UrlUtils.isHttpOrHttpsUrl(it) } ?: run {
             showToast("当前链接无法在浏览器中打开")
@@ -738,7 +677,6 @@ class CustomTabActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_FORCE_NEW_TAB = "com.miouu.browser.EXTRA_FORCE_NEW_TAB"
-        const val EXTRA_PRESERVE_CURRENT_MODE = "com.miouu.browser.EXTRA_PRESERVE_CURRENT_MODE"
     }
 }
 

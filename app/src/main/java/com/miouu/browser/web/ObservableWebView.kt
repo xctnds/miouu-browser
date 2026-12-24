@@ -1,6 +1,7 @@
 package com.miouu.browser.web
 
 import android.content.Context
+import android.view.ActionMode
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.webkit.WebView
@@ -23,6 +24,9 @@ internal class ObservableWebView(context: Context) : WebView(context) {
     var onPullRefreshMove: ((pullDistancePx: Float) -> Unit)? = null
     var onPullRefreshRelease: ((pullDistancePx: Float) -> Unit)? = null
     var onPullRefreshCancel: (() -> Unit)? = null
+    var onOpenSelectedUrl: ((url: String) -> Unit)? = null
+    var onSearchSelectedText: ((query: String) -> Unit)? = null
+    var onSelectionMessage: ((message: String) -> Unit)? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val gestureThresholdPx =
@@ -54,6 +58,26 @@ internal class ObservableWebView(context: Context) : WebView(context) {
         if (deltaY != 0) {
             onVerticalScrollChanged?.invoke(t, deltaY)
         }
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+        return super.startActionMode(wrapActionModeCallback(callback))
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+        return super.startActionMode(wrapActionModeCallback(callback), type)
+    }
+
+    private fun wrapActionModeCallback(callback: ActionMode.Callback?): ActionMode.Callback? {
+        val openHandler = onOpenSelectedUrl ?: return callback
+        val delegate = callback ?: return null
+        return WebTextSelectionActionModeCallback(
+            webView = this,
+            delegate = delegate,
+            onOpenUrl = openHandler,
+            onSearchText = { query -> onSearchSelectedText?.invoke(query) },
+            onMessage = { msg -> onSelectionMessage?.invoke(msg) },
+        )
     }
 
     override fun onDetachedFromWindow() {

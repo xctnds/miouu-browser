@@ -270,6 +270,7 @@ fun BrowserApp(
     }
 
     val latestTranslationProvider by rememberUpdatedState(translationProvider)
+    val latestSearchEngine by rememberUpdatedState(searchEngine)
     val translationJobs = remember { mutableMapOf<String, Job>() }
 
     fun cancelTranslateTab(
@@ -337,9 +338,20 @@ fun BrowserApp(
         tabManager.onCancelTranslateRequested = { tab ->
             cancelTranslateTab(tab, restoreDom = false)
         }
+        tabManager.onSearchSelectedText = { query, incognito ->
+            val searchUrl = latestSearchEngine.buildSearchUrl(query)
+            if (searchUrl.isNotBlank()) {
+                tabManager.createNewTab(
+                    initialUrl = searchUrl,
+                    switchToNew = true,
+                    incognito = incognito,
+                )
+            }
+        }
         onDispose {
             tabManager.onAutoTranslateRequested = null
             tabManager.onCancelTranslateRequested = null
+            tabManager.onSearchSelectedText = null
             translationJobs.values.forEach { it.cancel() }
             translationJobs.clear()
         }
@@ -954,27 +966,11 @@ fun BrowserApp(
                     tabManager.switchToTab(tabId)
                 },
                 onCloseTab = { tabId ->
-                    val closingTab = tabManager.tabs.firstOrNull { it.id == tabId }
-                    val closingHomeTab = closingTab?.isHomePage == true
-                    val closingIncognito = closingTab?.isIncognito == true
-                    // 必须在 closeTab 前统计，避免删除最后一个标签页时 ensureFallbackTab() 自动补建主页导致误判
-                    val isLastHomeInMode = closingHomeTab &&
-                        tabManager.tabs.count { it.isHomePage && it.isIncognito == closingIncognito } == 1
+                    // 仅当关闭的是浏览器中最后一个页面时，才自动关闭管理器并回到主页面
+                    val isLastRemainingTab =
+                        tabManager.tabs.size == 1 && tabManager.tabs.first().id == tabId
                     tabManager.closeTab(tabId)
-                    if (isLastHomeInMode) {
-                        if (!tabManager.activeTab.isHomePage) {
-                            val existingHome = tabManager.tabs.lastOrNull {
-                                it.isHomePage && it.isIncognito == tabManager.activeTab.isIncognito
-                            }
-                            if (existingHome != null) {
-                                tabManager.switchToTab(existingHome.id)
-                            } else {
-                                tabManager.navigateHome(
-                                    tab = tabManager.activeTab,
-                                    preserveWebViewForForward = true,
-                                )
-                            }
-                        }
+                    if (isLastRemainingTab) {
                         snapNextPageTransition = true
                         activeOverlay = BrowserOverlay.None
                     }
@@ -983,7 +979,15 @@ fun BrowserApp(
                     snapNextPageTransition = true
                     tabManager.createNewTab(switchToNew = true, incognito = incognito)
                 },
-                onCloseAll = { incognito -> tabManager.closeAllTabs(incognito) },
+                onCloseAll = { incognito ->
+                    val willCloseAllTabs =
+                        tabManager.tabs.isNotEmpty() && tabManager.tabs.all { it.isIncognito == incognito }
+                    tabManager.closeAllTabs(incognito)
+                    if (willCloseAllTabs) {
+                        snapNextPageTransition = true
+                        activeOverlay = BrowserOverlay.None
+                    }
+                },
                 onDismiss = { activeOverlay = BrowserOverlay.None },
             )
         }
