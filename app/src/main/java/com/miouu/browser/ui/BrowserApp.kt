@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -43,6 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +78,10 @@ import com.miouu.browser.ui.browser.TabManagerOverlay
 import com.miouu.browser.ui.browser.TraditionalBottomBar
 import com.miouu.browser.ui.components.AddressSuggestionList
 import com.miouu.browser.ui.components.BookmarkEditorDialog
-import com.miouu.browser.ui.components.BrowserConfirmDialog
 import com.miouu.browser.ui.components.DownloadFeedbackHost
+import com.miouu.browser.ui.components.ImagePreviewDialog
 import com.miouu.browser.ui.components.PullToRefreshIndicator
+import com.miouu.browser.ui.components.WebContextMenuDialog
 import com.miouu.browser.ui.home.HomeScreen
 import com.miouu.browser.ui.screens.DownloadsScreen
 import com.miouu.browser.ui.screens.HistoryScreen
@@ -85,6 +89,11 @@ import com.miouu.browser.ui.screens.SettingsScreen
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.util.UrlUtils
 import com.miouu.browser.web.BrowserTabManager
+import com.miouu.browser.web.TranslateResult
+import com.miouu.browser.web.WebContextMenuHelper
+import com.miouu.browser.web.WebContextMenuRequest
+import com.miouu.browser.web.WebPageTranslator
+import com.miouu.browser.web.WebViewNavigationHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -155,6 +164,7 @@ fun BrowserApp(
     var capsuleTransparency by remember { mutableFloatStateOf(storage.getCapsuleTransparency()) }
     var autoHideCapsuleOnScroll by remember { mutableStateOf(storage.isAutoHideCapsuleOnScroll()) }
     var bottomBarStyle by remember { mutableStateOf(storage.getBottomBarStyle()) }
+    var translationProvider by remember { mutableStateOf(storage.getTranslationProvider()) }
     var syncConfig by remember { mutableStateOf(storage.getBookmarkSyncConfig()) }
     var isSyncingBookmarks by remember { mutableStateOf(false) }
     val autoSyncJobRef = remember { MutableRef<Job?>(null) }
@@ -166,8 +176,10 @@ fun BrowserApp(
     var activeOverlay by remember { mutableStateOf<BrowserOverlay>(BrowserOverlay.None) }
     val downloads by downloadController.downloads.collectAsState()
     var pendingInstallRecord by remember { mutableStateOf<BrowserDownloadRecord?>(null) }
-    var showClearDataDialog by remember { mutableStateOf(false) }
     var quickBookmarkDraft by remember { mutableStateOf<QuickBookmarkDraft?>(null) }
+    var previewImageRequest by remember { mutableStateOf<WebContextMenuRequest?>(null) }
+    var snapNextPageTransition by remember { mutableStateOf(false) }
+    val contextMenuRequest = tabManager.pendingContextMenuRequest
 
     val activeTab = tabManager.activeTab
     val density = LocalDensity.current
@@ -255,6 +267,95 @@ fun BrowserApp(
         bookmarks.firstOrNull { UrlUtils.isSamePage(it.url, activeTab.url) }
     } else {
         null
+    }
+
+    val latestTranslationProvider by rememberUpdatedState(translationProvider)
+    val translationJobs = remember { mutableMapOf<String, Job>() }
+
+    fun cancelTranslateTab(
+        targetTab: com.miouu.browser.web.BrowserTab,
+        restoreDom: Boolean = false,
+    ) {
+        translationJobs.remove(targetTab.id)?.cancel()
+        targetTab.isTranslating = false
+        targetTab.isTranslated = false
+        if (restoreDom) {
+            val webView = targetTab.webView
+            if (!targetTab.isHomePage && webView != null) {
+                coroutineScope.launch {
+                    WebPageTranslator.restorePage(webView)
+                }
+            }
+        }
+    }
+
+    fun startTranslateTab(targetTab: com.miouu.browser.web.BrowserTab, startEpoch: Int) {
+        val targetEntry = targetTab.activeEntry ?: return
+        val targetWebView = targetTab.webView ?: return
+        if (targetTab.isHomePage || targetTab.isTranslating || targetTab.navigationEpoch != startEpoch) return
+
+        translationJobs.remove(targetTab.id)?.cancel()
+        val selectedProvider = latestTranslationProvider
+        targetTab.isTranslating = true
+        lateinit var job: Job
+        job = coroutineScope.launch {
+            try {
+                val result = WebPageTranslator.translatePage(
+                    webView = targetWebView,
+                    provider = selectedProvider,
+                    isStillValid = {
+                        !targetTab.isHomePage &&
+                            targetTab.navigationEpoch == startEpoch &&
+                            targetTab.activeEntry === targetEntry &&
+                            targetEntry.webView === targetWebView
+                    },
+                )
+                if (targetTab.navigationEpoch == startEpoch && targetTab.activeEntry === targetEntry) {
+                    targetTab.isTranslating = false
+                    when (result) {
+                        is TranslateResult.Success -> targetTab.isTranslated = true
+                        TranslateResult.NothingToTranslate -> {
+                            targetTab.isTranslated = false
+                            targetTab.isForeignPage = false
+                        }
+                        else -> Unit
+                    }
+                }
+            } finally {
+                if (translationJobs[targetTab.id] === job) {
+                    translationJobs.remove(targetTab.id)
+                }
+            }
+        }
+        translationJobs[targetTab.id] = job
+    }
+
+    DisposableEffect(tabManager) {
+        tabManager.onAutoTranslateRequested = { tab, epoch ->
+            startTranslateTab(tab, epoch)
+        }
+        tabManager.onCancelTranslateRequested = { tab ->
+            cancelTranslateTab(tab, restoreDom = false)
+        }
+        onDispose {
+            tabManager.onAutoTranslateRequested = null
+            tabManager.onCancelTranslateRequested = null
+            translationJobs.values.forEach { it.cancel() }
+            translationJobs.clear()
+        }
+    }
+
+    fun toggleTranslateActivePage() {
+        val targetTab = activeTab
+        if (targetTab.isHomePage || targetTab.activeEntry == null || targetTab.webView == null) return
+
+        if (targetTab.isTranslating || targetTab.isTranslated) {
+            tabManager.setAutoTranslateEnabled(targetTab.url, false)
+            cancelTranslateTab(targetTab, restoreDom = true)
+        } else {
+            tabManager.setAutoTranslateEnabled(targetTab.url, true)
+            startTranslateTab(targetTab, targetTab.navigationEpoch)
+        }
     }
 
     fun openQuickBookmarkEditor() {
@@ -523,12 +624,23 @@ fun BrowserApp(
             .background(BrowserColors.Background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            LaunchedEffect(activeTab.id, activeTab.isHomePage) {
+                if (snapNextPageTransition) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    snapNextPageTransition = false
+                }
+            }
+
             AnimatedContent(
                 targetState = activeTab.id to activeTab.isHomePage,
                 transitionSpec = {
-                    (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                        scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
-                        .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
+                    if (snapNextPageTransition) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                            .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
+                    }
                 },
                 label = "page_transition",
                 modifier = Modifier
@@ -643,6 +755,11 @@ fun BrowserApp(
                                     tabManager.loadUrl(tab, targetUrl)
                                 }
                             },
+                            showTranslateIndicator = isLiveWebTab &&
+                                (tab.isForeignPage || tab.isTranslated || tab.isTranslating),
+                            isTranslated = isLiveWebTab && tab.isTranslated,
+                            isTranslating = isLiveWebTab && tab.isTranslating,
+                            onTranslateClick = ::toggleTranslateActivePage,
                         )
 
                         Box(
@@ -830,11 +947,21 @@ fun BrowserApp(
                 tabs = tabManager.tabs,
                 activeTabId = tabManager.activeTabId,
                 activeTabIsIncognito = activeTab.isIncognito,
-                onSelectTab = { tabId -> tabManager.switchToTab(tabId) },
+                onSelectTab = { tabId ->
+                    if (tabId != tabManager.activeTabId) {
+                        snapNextPageTransition = true
+                    }
+                    tabManager.switchToTab(tabId)
+                },
                 onCloseTab = { tabId ->
-                    val closingHomeTab = tabManager.tabs.firstOrNull { it.id == tabId }?.isHomePage == true
+                    val closingTab = tabManager.tabs.firstOrNull { it.id == tabId }
+                    val closingHomeTab = closingTab?.isHomePage == true
+                    val closingIncognito = closingTab?.isIncognito == true
+                    // 必须在 closeTab 前统计，避免删除最后一个标签页时 ensureFallbackTab() 自动补建主页导致误判
+                    val isLastHomeInMode = closingHomeTab &&
+                        tabManager.tabs.count { it.isHomePage && it.isIncognito == closingIncognito } == 1
                     tabManager.closeTab(tabId)
-                    if (closingHomeTab) {
+                    if (isLastHomeInMode) {
                         if (!tabManager.activeTab.isHomePage) {
                             val existingHome = tabManager.tabs.lastOrNull {
                                 it.isHomePage && it.isIncognito == tabManager.activeTab.isIncognito
@@ -848,10 +975,14 @@ fun BrowserApp(
                                 )
                             }
                         }
+                        snapNextPageTransition = true
                         activeOverlay = BrowserOverlay.None
                     }
                 },
-                onNewTab = { incognito -> tabManager.createNewTab(switchToNew = true, incognito = incognito) },
+                onNewTab = { incognito ->
+                    snapNextPageTransition = true
+                    tabManager.createNewTab(switchToNew = true, incognito = incognito)
+                },
                 onCloseAll = { incognito -> tabManager.closeAllTabs(incognito) },
                 onDismiss = { activeOverlay = BrowserOverlay.None },
             )
@@ -940,6 +1071,7 @@ fun BrowserApp(
                 bottomBarStyle = bottomBarStyle,
                 autoHideCapsuleOnScroll = autoHideCapsuleOnScroll,
                 capsuleTransparency = capsuleTransparency,
+                translationProvider = translationProvider,
                 historyCount = history.size,
                 bookmarkCount = bookmarks.size,
                 syncConfig = syncConfig,
@@ -961,6 +1093,11 @@ fun BrowserApp(
                 },
                 onCapsuleTransparencyChangeFinished = {
                     storage.saveCapsuleTransparency(capsuleTransparency)
+                },
+                onTranslationProviderChange = { provider ->
+                    translationProvider = provider
+                    storage.saveTranslationProvider(provider)
+                    showToast("已切换翻译接口为 ${provider.displayName}")
                 },
                 onSaveSyncConfig = { endpoint, token ->
                     syncConfig = storage.saveBookmarkSyncConfig(
@@ -1066,6 +1203,8 @@ fun BrowserApp(
             isOnWebPage = !activeTab.isHomePage && currentUrl.isNotBlank(),
             isBookmarked = matchedBookmark != null,
             isDesktopMode = activeTab.isDesktopMode,
+            isTranslated = activeTab.isTranslated,
+            isTranslating = activeTab.isTranslating,
             onDismiss = { showMenuSheet = false },
             onGoHome = { tabManager.navigateHome(activeTab) },
             onOpenHistory = {
@@ -1082,23 +1221,8 @@ fun BrowserApp(
             },
             onToggleBookmark = ::openQuickBookmarkEditor,
             onToggleDesktopMode = { tabManager.toggleDesktopMode(activeTab) },
-            onDeleteData = { showClearDataDialog = true },
+            onTranslatePage = ::toggleTranslateActivePage,
             onExitApp = onExitApp,
-        )
-    }
-
-    if (showClearDataDialog) {
-        BrowserConfirmDialog(
-            title = "删除浏览数据",
-            message = "将同时清除浏览历史记录、登录凭证（Cookie 与站点数据）及网页缓存，确定继续吗？",
-            confirmText = "删除",
-            isDestructive = true,
-            onConfirm = {
-                history = storage.clearHistory()
-                tabManager.clearAllBrowsingData()
-                showClearDataDialog = false
-            },
-            onDismiss = { showClearDataDialog = false },
         )
     }
 
@@ -1136,6 +1260,106 @@ fun BrowserApp(
                 }
                 quickBookmarkDraft = null
                 triggerAutoPushIfEnabled()
+            },
+        )
+    }
+
+    contextMenuRequest?.let { req ->
+        WebContextMenuDialog(
+            request = req,
+            isCustomTab = false,
+            onDismiss = { tabManager.dismissContextMenu() },
+            onOpenLinkInNewTab = { url ->
+                tabManager.createNewTab(
+                    initialUrl = url,
+                    switchToNew = true,
+                    incognito = activeTab.isIncognito,
+                )
+            },
+            onOpenLinkInBackgroundTab = { url ->
+                tabManager.createNewTab(
+                    initialUrl = url,
+                    switchToNew = false,
+                    incognito = activeTab.isIncognito,
+                )
+                showToast("已在后台新标签页打开")
+            },
+            onCopyLink = { url ->
+                WebContextMenuHelper.copyUrlToClipboard(
+                    context = context,
+                    url = url,
+                    onMessage = ::showToast,
+                )
+            },
+            onShareLink = { url, title ->
+                WebContextMenuHelper.shareUrl(
+                    context = context,
+                    url = url,
+                    title = title,
+                    onMessage = ::showToast,
+                )
+            },
+            onPreviewImage = { target ->
+                previewImageRequest = target
+            },
+            onSaveImage = { imageUrl, ua ->
+                WebViewNavigationHelper.startDownload(
+                    context = context,
+                    url = imageUrl,
+                    userAgent = ua,
+                    contentDisposition = null,
+                    mimetype = WebContextMenuHelper.guessImageMimeType(imageUrl),
+                    onMessage = ::showToast,
+                )
+            },
+            onOpenImageInNewTab = { imageUrl ->
+                tabManager.createNewTab(
+                    initialUrl = imageUrl,
+                    switchToNew = true,
+                    incognito = activeTab.isIncognito,
+                )
+            },
+            onCopyImageUrl = { imageUrl ->
+                WebContextMenuHelper.copyUrlToClipboard(
+                    context = context,
+                    url = imageUrl,
+                    label = "Image URL",
+                    successMessage = "已复制图片链接",
+                    onMessage = ::showToast,
+                )
+            },
+            onShareImageUrl = { imageUrl ->
+                WebContextMenuHelper.shareUrl(
+                    context = context,
+                    url = imageUrl,
+                    onMessage = ::showToast,
+                )
+            },
+        )
+    }
+
+    previewImageRequest?.let { req ->
+        ImagePreviewDialog(
+            request = req,
+            onDismiss = { previewImageRequest = null },
+            onSaveImage = { imageUrl, ua ->
+                WebViewNavigationHelper.startDownload(
+                    context = context,
+                    url = imageUrl,
+                    userAgent = ua,
+                    contentDisposition = null,
+                    mimetype = WebContextMenuHelper.guessImageMimeType(imageUrl),
+                    onMessage = ::showToast,
+                )
+            },
+            onCopyUrl = { imageUrl ->
+                WebContextMenuHelper.copyUrlToClipboard(
+                    context = context,
+                    url = imageUrl,
+                    label = "Image URL",
+                    successMessage = "已复制图片链接",
+                    onMessage = ::showToast,
+                )
             },
         )
     }

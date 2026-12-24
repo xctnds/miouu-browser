@@ -6,6 +6,7 @@ import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
 import com.miouu.browser.model.HistoryItem
 import com.miouu.browser.model.SearchEngine
+import com.miouu.browser.model.TranslationProvider
 import com.miouu.browser.util.FaviconFetcher
 import com.miouu.browser.util.UrlUtils
 import org.json.JSONArray
@@ -58,6 +59,16 @@ class BrowserStorage(context: Context) {
 
     fun saveBottomBarStyle(style: BottomBarStyle) {
         prefs.edit().putString(KEY_BOTTOM_BAR_STYLE, style.id).apply()
+    }
+
+    fun getTranslationProvider(): TranslationProvider {
+        return TranslationProvider.fromId(
+            prefs.getString(KEY_TRANSLATION_PROVIDER, TranslationProvider.BING.id)
+        )
+    }
+
+    fun saveTranslationProvider(provider: TranslationProvider) {
+        prefs.edit().putString(KEY_TRANSLATION_PROVIDER, provider.id).apply()
     }
 
     fun getBookmarkSyncConfig(): BookmarkSyncConfig {
@@ -610,6 +621,7 @@ class BrowserStorage(context: Context) {
         private const val KEY_CAPSULE_TRANSPARENCY = "capsule_transparency"
         private const val KEY_AUTO_HIDE_CAPSULE_ON_SCROLL = "auto_hide_capsule_on_scroll"
         private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
+        private const val KEY_TRANSLATION_PROVIDER = "translation_provider"
         private const val KEY_BOOKMARKS_UPDATED_AT = "bookmarks_updated_at"
         private const val KEY_SYNC_ENDPOINT_URL = "bookmark_sync_endpoint_url"
         private const val KEY_SYNC_TOKEN = "bookmark_sync_token"

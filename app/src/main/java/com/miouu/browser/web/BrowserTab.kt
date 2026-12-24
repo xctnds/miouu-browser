@@ -61,6 +61,9 @@ class BrowserTab(
     var canGoForward by mutableStateOf(false)
     var isDesktopMode by mutableStateOf(false)
     var isIncognito by mutableStateOf(initialIncognito)
+    var isForeignPage by mutableStateOf(false)
+    var isTranslated by mutableStateOf(false)
+    var isTranslating by mutableStateOf(false)
     var faviconPath by mutableStateOf<String?>(null)
     var thumbnail by mutableStateOf<ImageBitmap?>(null)
 

@@ -64,6 +64,7 @@ import com.miouu.browser.data.BookmarkSyncClient
 import com.miouu.browser.data.BrowserStorage
 import com.miouu.browser.model.BookmarkSyncConfig
 import com.miouu.browser.model.BottomBarStyle
+import com.miouu.browser.model.TranslationProvider
 import com.miouu.browser.ui.components.BrowserConfirmDialog
 import com.miouu.browser.ui.components.BrowserSubScreenTopBar
 import com.miouu.browser.ui.components.browserOutlinedFieldColors
@@ -101,6 +102,7 @@ fun SettingsScreen(
     bottomBarStyle: BottomBarStyle,
     autoHideCapsuleOnScroll: Boolean,
     capsuleTransparency: Float,
+    translationProvider: TranslationProvider,
     historyCount: Int,
     bookmarkCount: Int,
     syncConfig: BookmarkSyncConfig,
@@ -109,6 +111,7 @@ fun SettingsScreen(
     onToggleAutoHideCapsule: (Boolean) -> Unit,
     onCapsuleTransparencyChange: (Float) -> Unit,
     onCapsuleTransparencyChangeFinished: () -> Unit,
+    onTranslationProviderChange: (TranslationProvider) -> Unit,
     onSaveSyncConfig: (endpointUrl: String, token: String) -> Unit,
     onClearSyncConfig: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
@@ -337,6 +340,101 @@ fun SettingsScreen(
                                         .fillMaxWidth()
                                         .padding(start = 28.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            SettingsSectionLabel("网页翻译")
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = BrowserColors.SurfaceMuted,
+                border = BorderStroke(1.dp, BrowserColors.Border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = BrowserIcons.Translate,
+                            contentDescription = null,
+                            tint = BrowserColors.TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "翻译接口",
+                                color = BrowserColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = if (translationProvider == TranslationProvider.BING) {
+                                    "使用 Bing（Edge 免费接口），国内网络通常更稳定"
+                                } else {
+                                    "使用 Google 网页翻译接口，覆盖语种广泛"
+                                },
+                                color = BrowserColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = BrowserColors.Background,
+                        border = BorderStroke(1.dp, BrowserColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 32.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TranslationProvider.entries.forEach { provider ->
+                                val selected = translationProvider == provider
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(
+                                            if (selected) BrowserColors.TextPrimary else Color.Transparent
+                                        )
+                                        .clickable {
+                                            if (!selected) {
+                                                onTranslationProviderChange(provider)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = provider.displayName,
+                                        color = if (selected) {
+                                            BrowserColors.Background
+                                        } else {
+                                            BrowserColors.TextSecondary
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
                     }

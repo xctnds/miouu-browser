@@ -29,14 +29,21 @@
 - **全局单页流转与下拉刷新**
   - 全局禁用网页内新标签页弹出（`target="_blank"`、`window.open` 均在当前标签页内流转），专注单页浏览体验。
   - 顶部极简阻尼下拉刷新指示器，拉过阈值触觉反馈高亮、松手刷新，反向滑回即可取消。
-- **Android Custom Tabs 支持**
+- **Android Custom Tabs 支持与智能分流**
   - 提供独立 `CustomTabActivity` 与 `BrowserCustomTabsService`，支持第三方应用通过 Custom Tabs 协议直接唤起轻量网页容器，支持自定义工具栏配色、分享、复制链接、桌面版切换、全屏视频以及一键跳转完整浏览器。
+  - 浏览器内复制/选中链接点击打开时直接回到主浏览器新标签页打开，仅其他应用打开网址或携带 Custom Tabs 会话时才调用自定义活动。
+- **内置网页翻译（Bing / Google）**
+  - 免 API Key 的网页内嵌翻译（纯一次性 `evaluateJavascript`，不注入 `addJavascriptInterface`，保留 BFCache 资格），支持在「设置」中切换 **Bing**（Edge 免鉴权批量接口）与 **Google**（免费网页接口）。
+  - 地址栏刷新按钮左侧内置翻译指示器：中文页面自动隐藏，外文页面显示灰色图标，点击翻译后变为蓝色；翻译过程中可再次点击取消并恢复原文；同站点外文页面自动启用翻译，进入无需翻译的页面或刷新页面后自动关闭；底部菜单同步提供翻译 / 取消翻译 / 恢复原文入口（数据清理保留在「设置」中）。
+- **长按菜单与全屏图片预览**
+  - 支持长按超链接、图片与带链接图片弹出统一上下文菜单（基于 `HitTestResult` + `requestFocusNodeHref`，主浏览器与 `CustomTabActivity` 共用）：提供新标签页/后台打开、复制链接、分享链接、复制图片链接等常用功能。
+  - 内置全屏图片预览弹窗（支持双指缩放、拖拽与双击放大），保存图片直接进入内置下载管理器。
 - **内置下载管理器**
   - 自研 HTTP/HTTPS 流式下载引擎，自动携带 Cookie / User-Agent 并跟随重定向，支持 `Range` 字节断点续传、暂停/继续/取消、重复下载提醒、文件重命名、系统下载通知栏进度与 MediaStore 安全落盘打开。
   - 开始下载时底部弹出轻量化提示胶囊，点击直达「下载管理」页面。
 - **手势化多标签管理、桌面版与无痕模式**
-  - 卡片式标签页管理器，支持普通页面 / 无痕页面分组切换、实时缩略图预览及新建无痕页面。
-  - 支持**向左或向右滑动关闭标签页**，反向滑回即可取消关闭；关闭主页标签时自动收起标签页管理器并返回主页。
+  - 卡片式标签页管理器，支持普通页面 / 无痕页面分组切换、实时缩略图预览；网格内内置等高加号卡片（不可滑动删除），点击直接无闪烁新建对应模式主页并进入。
+  - 支持**向左或向右滑动关闭标签页**，反向滑回即可取消关闭；仅删除当前模式最后一个主页时自动收起标签页管理器并返回主页。
   - 底部菜单集成**桌面版 / 移动版网页**一键切换，正常模式自动持久化 Cookie 登录状态。
 - **书签管理、高清图标与云同步**
   - 主页四列书签网格，长按进入晃动编辑模式：点击右上角 `×` 删除，点击图标编辑名称与网址。
@@ -103,11 +110,11 @@ app/src/main/java/com/miouu/browser/
 │   ├── DownloadFileOpener.kt        # MediaStore / FileProvider 安全打开下载文件
 │   ├── DownloadNotificationHelper.kt# 下载进度、暂停、完成与失败状态栏通知
 │   └── DownloadRecordStore.kt       # 带内存缓存的下载记录持久化存储
-├── model/                           # Bookmark、BookmarkSyncConfig、BottomBarStyle、BrowserDownloadRecord、HistoryItem、SearchEngine
+├── model/                           # Bookmark、BookmarkSyncConfig、BottomBarStyle、BrowserDownloadRecord、HistoryItem、SearchEngine、TranslationProvider
 ├── ui/
-│   ├── BrowserApp.kt                # 应用主容器、互斥浮层路由、云同步防抖与状态协调
+│   ├── BrowserApp.kt                # 应用主容器、互斥浮层路由、云同步防抖、翻译调度与状态协调
 │   ├── browser/                     # 主浏览器核心控件：AddressBar、FloatingCapsuleBar、TraditionalBottomBar、BrowserMenuSheet、TabManagerOverlay
-│   ├── components/                  # 跨页面通用组件：AddressSuggestionList、SiteFavicon、BookmarkEditorDialog、BrowserCommonUi、DownloadFeedbackOverlays、PullToRefreshIndicator
+│   ├── components/                  # 跨页面通用组件：AddressSuggestionList、SiteFavicon、BookmarkEditorDialog、BrowserCommonUi、DownloadFeedbackOverlays、PullToRefreshIndicator、WebContextMenuOverlays
 │   ├── home/HomeScreen.kt           # 极简主页、搜索栏与书签编辑网格
 │   ├── screens/                     # 独立全屏页面：HistoryScreen、DownloadsScreen、SettingsScreen
 │   └── theme/                       # 极简配色主题与内置矢量图标
@@ -118,8 +125,10 @@ app/src/main/java/com/miouu/browser/
 │   └── LocalNetworkPermissionHelper.kt # Android 17 本地网络权限检测与错误识别
 └── web/
     ├── BrowserTab.kt                # 标签页与单标签内历史页栈数据模型
-    ├── BrowserTabManager.kt         # 多标签生命周期、BFCache 与历史页栈调度
+    ├── BrowserTabManager.kt         # 多标签生命周期、BFCache、历史页栈与自动翻译调度
     ├── ObservableWebView.kt         # WebView 滚动、滑动与下拉刷新手势容器
+    ├── WebContextMenuHelper.kt      # 长按超链接/图片识别及复制、分享工具
+    ├── WebPageTranslator.kt         # Bing / Google 网页内嵌翻译与页面语言检测引擎
     ├── WebViewConfigHelper.kt       # 统一 WebView 设置、BFCache、桌面 UA 与安全销毁
     ├── WebViewFaviconExtractor.kt   # 网页栅格/SVG 图标提取与 Canvas 光栅化
     └── WebViewNavigationHelper.kt   # 外部 Scheme 安全调起、下载桥接与缩略图截取

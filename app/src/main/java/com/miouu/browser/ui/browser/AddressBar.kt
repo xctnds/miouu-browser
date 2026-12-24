@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +67,10 @@ fun AddressBar(
     onRefreshClick: () -> Unit,
     onSubmit: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showTranslateIndicator: Boolean = false,
+    isTranslated: Boolean = false,
+    isTranslating: Boolean = false,
+    onTranslateClick: () -> Unit = {},
 ) {
     var wasEditing by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -235,6 +240,32 @@ fun AddressBar(
                                     tint = BrowserColors.TextSecondary,
                                     modifier = Modifier.size(14.dp),
                                 )
+                            }
+                        }
+
+                        if (showTranslateIndicator) {
+                            IconButton(
+                                onClick = onTranslateClick,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                if (isTranslating) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 1.6.dp,
+                                        color = BrowserColors.AccentBlue,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = BrowserIcons.Translate,
+                                        contentDescription = if (isTranslated) "恢复原文" else "翻译页面",
+                                        tint = if (isTranslated) {
+                                            BrowserColors.AccentBlue
+                                        } else {
+                                            BrowserColors.TextSecondary
+                                        },
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
 

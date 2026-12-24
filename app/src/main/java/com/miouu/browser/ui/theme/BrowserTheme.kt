@@ -20,6 +20,7 @@ object BrowserColors {
     val ProgressIndicator = Color(0xFF111827)
     val IncognitoBg = Color(0xFF111827)
     val IncognitoText = Color(0xFFFFFFFF)
+    val AccentBlue = Color(0xFF2563EB)
     val Danger = Color(0xFFDC2626)
 }
 

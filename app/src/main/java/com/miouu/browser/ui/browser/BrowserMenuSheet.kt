@@ -41,6 +41,8 @@ fun BrowserMenuSheet(
     isOnWebPage: Boolean,
     isBookmarked: Boolean,
     isDesktopMode: Boolean,
+    isTranslated: Boolean,
+    isTranslating: Boolean,
     onDismiss: () -> Unit,
     onGoHome: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -48,7 +50,7 @@ fun BrowserMenuSheet(
     onOpenSettings: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleDesktopMode: () -> Unit,
-    onDeleteData: () -> Unit,
+    onTranslatePage: () -> Unit,
     onExitApp: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -72,6 +74,8 @@ fun BrowserMenuSheet(
             isOnWebPage = isOnWebPage,
             isBookmarked = isBookmarked,
             isDesktopMode = isDesktopMode,
+            isTranslated = isTranslated,
+            isTranslating = isTranslating,
             onDismiss = onDismiss,
             onGoHome = onGoHome,
             onOpenHistory = onOpenHistory,
@@ -79,7 +83,7 @@ fun BrowserMenuSheet(
             onOpenSettings = onOpenSettings,
             onToggleBookmark = onToggleBookmark,
             onToggleDesktopMode = onToggleDesktopMode,
-            onDeleteData = onDeleteData,
+            onTranslatePage = onTranslatePage,
             onExitApp = onExitApp,
         )
     }
@@ -90,6 +94,8 @@ private fun BrowserMenuGridContent(
     isOnWebPage: Boolean,
     isBookmarked: Boolean,
     isDesktopMode: Boolean,
+    isTranslated: Boolean,
+    isTranslating: Boolean,
     onDismiss: () -> Unit,
     onGoHome: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -97,7 +103,7 @@ private fun BrowserMenuGridContent(
     onOpenSettings: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleDesktopMode: () -> Unit,
-    onDeleteData: () -> Unit,
+    onTranslatePage: () -> Unit,
     onExitApp: () -> Unit,
 ) {
     Column(
@@ -154,7 +160,7 @@ private fun BrowserMenuGridContent(
             )
         }
 
-        // 第 2 行：添加收藏、桌面版、删除数据、退出
+        // 第 2 行：添加收藏、桌面版、翻译、退出
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -180,12 +186,21 @@ private fun BrowserMenuGridContent(
                 modifier = Modifier.weight(1f),
             )
             MenuGridItem(
-                icon = BrowserIcons.Trash,
-                label = "删除数据",
-                enabled = true,
+                icon = BrowserIcons.Translate,
+                label = when {
+                    isTranslating -> "取消翻译"
+                    isTranslated -> "恢复原文"
+                    else -> "翻译"
+                },
+                enabled = isOnWebPage,
+                tintOverride = if (isOnWebPage && (isTranslated || isTranslating)) {
+                    BrowserColors.AccentBlue
+                } else {
+                    null
+                },
                 onClick = {
                     onDismiss()
-                    onDeleteData()
+                    onTranslatePage()
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -212,8 +227,13 @@ private fun MenuGridItem(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tintOverride: androidx.compose.ui.graphics.Color? = null,
 ) {
-    val contentColor = if (enabled) BrowserColors.TextPrimary else BrowserColors.TextDisabled
+    val contentColor = when {
+        tintOverride != null -> tintOverride
+        enabled -> BrowserColors.TextPrimary
+        else -> BrowserColors.TextDisabled
+    }
 
     Column(
         modifier = modifier
@@ -252,6 +272,8 @@ private fun BrowserMenuGridPreview() {
                 isOnWebPage = true,
                 isBookmarked = false,
                 isDesktopMode = true,
+                isTranslated = false,
+                isTranslating = false,
                 onDismiss = {},
                 onGoHome = {},
                 onOpenHistory = {},
@@ -259,7 +281,7 @@ private fun BrowserMenuGridPreview() {
                 onOpenSettings = {},
                 onToggleBookmark = {},
                 onToggleDesktopMode = {},
-                onDeleteData = {},
+                onTranslatePage = {},
                 onExitApp = {},
             )
         }

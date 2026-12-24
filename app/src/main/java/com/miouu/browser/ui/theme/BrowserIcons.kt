@@ -527,4 +527,66 @@ object BrowserIcons {
             lineTo(15f, 7.5f)
         }
     }
+
+    val Image: ImageVector by lazy {
+        strokeIcon("Image", strokeWidth = 1.8f) {
+            // Rounded rectangle frame
+            moveTo(5.5f, 4.5f)
+            lineTo(18.5f, 4.5f)
+            arcTo(2f, 2f, 0f, false, true, 20.5f, 6.5f)
+            lineTo(20.5f, 17.5f)
+            arcTo(2f, 2f, 0f, false, true, 18.5f, 19.5f)
+            lineTo(5.5f, 19.5f)
+            arcTo(2f, 2f, 0f, false, true, 3.5f, 17.5f)
+            lineTo(3.5f, 6.5f)
+            arcTo(2f, 2f, 0f, false, true, 5.5f, 4.5f)
+            close()
+            // Sun circle
+            moveTo(9.8f, 9f)
+            arcTo(1.3f, 1.3f, 0f, true, false, 7.2f, 9f)
+            arcTo(1.3f, 1.3f, 0f, true, false, 9.8f, 9f)
+            close()
+            // Mountain line
+            moveTo(3.5f, 16.5f)
+            lineTo(8.5f, 12f)
+            lineTo(12.2f, 15.2f)
+            lineTo(15.2f, 12.2f)
+            lineTo(20.5f, 16.8f)
+        }
+    }
+
+    val Eye: ImageVector by lazy {
+        strokeIcon("Eye", strokeWidth = 1.8f) {
+            moveTo(2.5f, 12f)
+            curveTo(4.8f, 7.6f, 8.1f, 5.5f, 12f, 5.5f)
+            curveTo(15.9f, 5.5f, 19.2f, 7.6f, 21.5f, 12f)
+            curveTo(19.2f, 16.4f, 15.9f, 18.5f, 12f, 18.5f)
+            curveTo(8.1f, 18.5f, 4.8f, 16.4f, 2.5f, 12f)
+            close()
+            moveTo(14.8f, 12f)
+            arcTo(2.8f, 2.8f, 0f, true, false, 9.2f, 12f)
+            arcTo(2.8f, 2.8f, 0f, true, false, 14.8f, 12f)
+            close()
+        }
+    }
+
+    val Translate: ImageVector by lazy {
+        strokeIcon("Translate", strokeWidth = 1.8f) {
+            // Left: simplified "文"
+            moveTo(4f, 7f)
+            lineTo(13f, 7f)
+            moveTo(8.5f, 4.5f)
+            lineTo(8.5f, 7f)
+            moveTo(11f, 7f)
+            curveTo(10.5f, 10.6f, 8f, 13.5f, 4.5f, 15.5f)
+            moveTo(6.2f, 9.8f)
+            curveTo(7.4f, 11.7f, 9.5f, 13.6f, 12f, 14.8f)
+            // Right: simplified "A"
+            moveTo(13f, 19.5f)
+            lineTo(16.5f, 11f)
+            lineTo(20f, 19.5f)
+            moveTo(14.2f, 16.8f)
+            lineTo(18.8f, 16.8f)
+        }
+    }
 }

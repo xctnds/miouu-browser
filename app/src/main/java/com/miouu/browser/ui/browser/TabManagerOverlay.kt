@@ -82,9 +82,14 @@ fun TabManagerOverlay(
     modifier: Modifier = Modifier,
 ) {
     var selectedIncognito by remember { mutableStateOf(activeTabIsIncognito) }
+    // 点击新建或切换页面后，退场动画期间冻结网格快照与选中态，避免新卡片插入及 + 按钮位移造成闪烁
+    var frozenTabs by remember { mutableStateOf<List<BrowserTab>?>(null) }
+    var frozenActiveTabId by remember { mutableStateOf<String?>(null) }
+    val renderTabs = frozenTabs ?: tabs
+    val renderActiveTabId = frozenActiveTabId ?: activeTabId
 
-    val normalTabs by remember(tabs) { derivedStateOf { tabs.filter { !it.isIncognito } } }
-    val incognitoTabs by remember(tabs) { derivedStateOf { tabs.filter { it.isIncognito } } }
+    val normalTabs by remember(renderTabs) { derivedStateOf { renderTabs.filter { !it.isIncognito } } }
+    val incognitoTabs by remember(renderTabs) { derivedStateOf { renderTabs.filter { it.isIncognito } } }
     val displayedTabs = if (selectedIncognito) incognitoTabs else normalTabs
 
     val canCloseAllCurrentGroup = if (selectedIncognito) {
@@ -94,7 +99,6 @@ fun TabManagerOverlay(
     }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val buttonBottomPadding = (navBarBottom + 12.dp) * (2f / 3f)
 
     Box(
         modifier = modifier
@@ -165,117 +169,51 @@ fun TabManagerOverlay(
 
             HorizontalDivider(thickness = 0.5.dp, color = BrowserColors.Border)
 
-            if (displayedTabs.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = navBarBottom + 96.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(horizontal = 32.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selectedIncognito) {
-                                        BrowserColors.IncognitoBg.copy(alpha = 0.08f)
-                                    } else {
-                                        BrowserColors.Background
-                                    }
-                                )
-                                .border(0.5.dp, BrowserColors.Border, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (selectedIncognito) BrowserIcons.Incognito else BrowserIcons.Globe,
-                                contentDescription = null,
-                                tint = BrowserColors.TextSecondary,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Text(
-                            text = if (selectedIncognito) "暂无无痕页面" else "暂无普通页面",
-                            color = BrowserColors.TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = if (selectedIncognito) {
-                                "无痕页面不保存历史记录和登录状态"
-                            } else {
-                                "点击下方按钮新建普通页面"
-                            },
-                            color = BrowserColors.TextSecondary,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 16.dp,
-                        bottom = navBarBottom + 96.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(displayedTabs, key = { it.id }) { tab ->
-                        TabPreviewCard(
-                            tab = tab,
-                            isActive = tab.id == activeTabId,
-                            onSelect = {
-                                onSelectTab(tab.id)
-                                onDismiss()
-                            },
-                            onClose = { onCloseTab(tab.id) },
-                            modifier = Modifier.animateItem(),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Clean flat pill button without hardware shadowElevation so overlay fade has zero artifacts
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = buttonBottomPadding)
-                .height(48.dp)
-                .clip(CircleShape)
-                .clickable {
-                    onNewTab(selectedIncognito)
-                    onDismiss()
-                },
-            shape = CircleShape,
-            color = if (selectedIncognito) BrowserColors.IncognitoBg else BrowserColors.TextPrimary,
-            shadowElevation = 0.dp,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = navBarBottom + 24.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = BrowserIcons.Add,
-                    contentDescription = null,
-                    tint = BrowserColors.Background,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (selectedIncognito) "新建无痕页面" else "新建普通页面",
-                    color = BrowserColors.Background,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                items(displayedTabs, key = { it.id }) { tab ->
+                    TabPreviewCard(
+                        tab = tab,
+                        isActive = tab.id == renderActiveTabId,
+                        onSelect = {
+                            if (frozenTabs != null) return@TabPreviewCard
+                            frozenTabs = tabs.toList()
+                            frozenActiveTabId = activeTabId
+                            onSelectTab(tab.id)
+                            onDismiss()
+                        },
+                        onClose = {
+                            if (frozenTabs == null) {
+                                onCloseTab(tab.id)
+                            }
+                        },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+
+                item(key = "new_tab_card") {
+                    NewTabCard(
+                        isIncognito = selectedIncognito,
+                        onClick = {
+                            if (frozenTabs != null) return@NewTabCard
+                            frozenTabs = tabs.toList()
+                            frozenActiveTabId = activeTabId
+                            onNewTab(selectedIncognito)
+                            onDismiss()
+                        },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
             }
         }
     }
@@ -608,6 +546,52 @@ private fun TabPreviewCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 与页面卡片等高的「新建页面」按钮卡片，仅支持点击新建主页并进入，不支持滑动删除。
+ */
+@Composable
+private fun NewTabCard(
+    isIncognito: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = BrowserColors.Background,
+        border = BorderStroke(
+            width = 1.dp,
+            color = BrowserColors.Border,
+        ),
+        shadowElevation = 0.dp,
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            // 与 TabPreviewCard 保持严格等高（38dp 标题栏 + 0.5dp 分隔线 + 0.84 比例预览区）
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(38.5.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.84f),
+                )
+            }
+
+            Icon(
+                imageVector = BrowserIcons.Add,
+                contentDescription = if (isIncognito) "新建无痕页面" else "新建普通页面",
+                tint = if (isIncognito) BrowserColors.IncognitoBg else BrowserColors.TextSecondary,
+                modifier = Modifier.size(36.dp),
+            )
         }
     }
 }

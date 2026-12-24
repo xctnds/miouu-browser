@@ -1,13 +1,12 @@
 package com.miouu.browser.customtab
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -65,21 +64,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.miouu.browser.BrowserActivityHostDelegate
+import com.miouu.browser.BrowserForegroundState
 import com.miouu.browser.MainActivity
 import com.miouu.browser.R
 import com.miouu.browser.download.BrowserDownloadController
 import com.miouu.browser.ui.components.DownloadFeedbackHost
+import com.miouu.browser.ui.components.ImagePreviewDialog
+import com.miouu.browser.ui.components.WebContextMenuDialog
 import com.miouu.browser.ui.theme.BrowserColors
 import com.miouu.browser.ui.theme.BrowserIcons
 import com.miouu.browser.ui.theme.BrowserTheme
 import com.miouu.browser.util.LocalNetworkPermissionHelper
 import com.miouu.browser.util.UrlUtils
+import com.miouu.browser.web.WebContextMenuHelper
+import com.miouu.browser.web.WebContextMenuRequest
 import com.miouu.browser.web.WebViewConfigHelper
 import com.miouu.browser.web.WebViewNavigationHelper
 import kotlinx.coroutines.launch
@@ -99,6 +104,8 @@ class CustomTabActivity : ComponentActivity() {
     private var lastPromptedLocalNetworkUrl: String? = null
     private var lastKnownUrl: String = ""
     private var webViewGeneration by mutableStateOf(0)
+    private var contextMenuRequest by mutableStateOf<WebContextMenuRequest?>(null)
+    private var imagePreviewRequest by mutableStateOf<WebContextMenuRequest?>(null)
     private lateinit var downloadController: BrowserDownloadController
 
     private val hostDelegate = BrowserActivityHostDelegate(
@@ -117,6 +124,12 @@ class CustomTabActivity : ComponentActivity() {
         val config = CustomTabConfig.fromIntent(intent)
         if (config == null) {
             finish()
+            return
+        }
+
+        if (shouldRedirectToMainBrowser(intent)) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            redirectToMainBrowser(config.initialUrl)
             return
         }
 
@@ -208,6 +221,51 @@ class CustomTabActivity : ComponentActivity() {
                             .imePadding()
                             .padding(bottom = 24.dp),
                     )
+
+                    contextMenuRequest?.let { req ->
+                        WebContextMenuDialog(
+                            request = req,
+                            isCustomTab = true,
+                            onDismiss = { contextMenuRequest = null },
+                            onOpenLinkInNewTab = { url -> openUrlInMainNewTab(url) },
+                            onCopyLink = { url -> copyUrlToClipboard(url) },
+                            onShareLink = { url, title -> shareUrl(url, title.orEmpty()) },
+                            onPreviewImage = { target -> imagePreviewRequest = target },
+                            onSaveImage = { imageUrl, ua ->
+                                saveImageViaDownloadManager(imageUrl, ua)
+                            },
+                            onOpenImageInNewTab = { imageUrl -> openUrlInMainNewTab(imageUrl) },
+                            onCopyImageUrl = { imageUrl ->
+                                WebContextMenuHelper.copyUrlToClipboard(
+                                    context = this@CustomTabActivity,
+                                    url = imageUrl,
+                                    label = "Image URL",
+                                    successMessage = "已复制图片链接",
+                                    onMessage = ::showToast,
+                                )
+                            },
+                            onShareImageUrl = { imageUrl -> shareUrl(imageUrl, "") },
+                        )
+                    }
+
+                    imagePreviewRequest?.let { req ->
+                        ImagePreviewDialog(
+                            request = req,
+                            onDismiss = { imagePreviewRequest = null },
+                            onSaveImage = { imageUrl, ua ->
+                                saveImageViaDownloadManager(imageUrl, ua)
+                            },
+                            onCopyUrl = { imageUrl ->
+                                WebContextMenuHelper.copyUrlToClipboard(
+                                    context = this@CustomTabActivity,
+                                    url = imageUrl,
+                                    label = "Image URL",
+                                    successMessage = "已复制图片链接",
+                                    onMessage = ::showToast,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -217,6 +275,10 @@ class CustomTabActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val nextUrl = CustomTabConfig.fromIntent(intent)?.initialUrl ?: return
+        if (shouldRedirectToMainBrowser(intent)) {
+            redirectToMainBrowser(nextUrl)
+            return
+        }
         lastPromptedLocalNetworkUrl = null
         val view = webView ?: return
         loadUrlWithLocalNetworkCheck(view, nextUrl)
@@ -262,6 +324,10 @@ class CustomTabActivity : ComponentActivity() {
                     mimetype = mimetype,
                     onMessage = { showToast(it) },
                 )
+            }
+
+            WebContextMenuHelper.attachLongClickListener(this) { req ->
+                contextMenuRequest = req
             }
 
             webViewClient = object : WebViewClient() {
@@ -505,6 +571,79 @@ class CustomTabActivity : ComponentActivity() {
         hostDelegate.exitFullscreenWindow()
     }
 
+    private fun shouldRedirectToMainBrowser(intent: Intent?): Boolean {
+        if (intent == null) return false
+        // 明确携带 CustomTabsSession 的请求属于外部应用的 Custom Tab 调用
+        if (intent.hasExtra(CustomTabsIntent.EXTRA_SESSION)) return false
+
+        // 显式由浏览器自身发起（如网页选中链接文本点击“打开”）
+        if (callingPackage == packageName) return true
+        val refHost = referrer
+            ?.takeIf { it.scheme.equals("android-app", ignoreCase = true) }
+            ?.host
+        if (refHost == packageName) return true
+
+        // 浏览器正在前台（或刚切出不久），且由系统剪贴板/系统 UI/输入法/无明确第三方来源发起
+        if (BrowserForegroundState.isMainInForeground()) {
+            val defaultImePkg = getDefaultImePackageName()
+            if (refHost.isNullOrBlank() ||
+                refHost == "android" ||
+                refHost == "com.android.systemui" ||
+                refHost.contains("clipboard", ignoreCase = true) ||
+                (!defaultImePkg.isNullOrBlank() && refHost == defaultImePkg)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun getDefaultImePackageName(): String? {
+        return runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                ?.substringBefore('/')
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun redirectToMainBrowser(url: String) {
+        val mainIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = url.toUri()
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(EXTRA_FORCE_NEW_TAB, true)
+            putExtra(EXTRA_PRESERVE_CURRENT_MODE, true)
+        }
+        startActivity(mainIntent)
+        closeCustomTab()
+        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+    }
+
+    private fun openUrlInMainNewTab(url: String) {
+        val targetUrl = url.takeIf { UrlUtils.isHttpOrHttpsUrl(it) } ?: run {
+            showToast("当前链接无法在浏览器中打开")
+            return
+        }
+        val mainIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = targetUrl.toUri()
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(EXTRA_FORCE_NEW_TAB, true)
+        }
+        startActivity(mainIntent)
+    }
+
+    private fun saveImageViaDownloadManager(imageUrl: String, userAgent: String?) {
+        WebViewNavigationHelper.startDownload(
+            context = this,
+            url = imageUrl,
+            userAgent = userAgent,
+            contentDisposition = null,
+            mimetype = WebContextMenuHelper.guessImageMimeType(imageUrl),
+            onMessage = ::showToast,
+        )
+    }
+
     private fun openInFullBrowser(url: String) {
         val targetUrl = url.takeIf { UrlUtils.isHttpOrHttpsUrl(it) } ?: run {
             showToast("当前页面链接无法在浏览器中打开")
@@ -520,26 +659,20 @@ class CustomTabActivity : ComponentActivity() {
     }
 
     private fun copyUrlToClipboard(url: String) {
-        if (url.isBlank()) return
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText("URL", url))
-        showToast("已复制链接")
+        WebContextMenuHelper.copyUrlToClipboard(
+            context = this,
+            url = url,
+            onMessage = ::showToast,
+        )
     }
 
     private fun shareUrl(url: String, title: String) {
-        if (url.isBlank()) return
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, url)
-            if (title.isNotBlank()) {
-                putExtra(Intent.EXTRA_SUBJECT, title)
-            }
-        }
-        runCatching {
-            startActivity(Intent.createChooser(shareIntent, "分享链接"))
-        }.onFailure {
-            showToast("无法打开分享面板")
-        }
+        WebContextMenuHelper.shareUrl(
+            context = this,
+            url = url,
+            title = title,
+            onMessage = ::showToast,
+        )
     }
 
     private fun invokeCustomMenuItem(item: CustomTabMenuItem, currentUrl: String) {
@@ -601,6 +734,11 @@ class CustomTabActivity : ComponentActivity() {
         webView?.let { WebViewConfigHelper.safeDestroyWebView(it) }
         webView = null
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_FORCE_NEW_TAB = "com.miouu.browser.EXTRA_FORCE_NEW_TAB"
+        const val EXTRA_PRESERVE_CURRENT_MODE = "com.miouu.browser.EXTRA_PRESERVE_CURRENT_MODE"
     }
 }
 

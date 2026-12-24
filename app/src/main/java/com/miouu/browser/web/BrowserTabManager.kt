@@ -82,6 +82,32 @@ class BrowserTabManager(
     var fullscreenView by mutableStateOf<View?>(null)
         private set
 
+    var pendingContextMenuRequest by mutableStateOf<WebContextMenuRequest?>(null)
+        private set
+
+    var onAutoTranslateRequested: ((tab: BrowserTab, requestEpoch: Int) -> Unit)? = null
+    var onCancelTranslateRequested: ((tab: BrowserTab) -> Unit)? = null
+    private val autoTranslateHosts = mutableSetOf<String>()
+
+    fun dismissContextMenu() {
+        pendingContextMenuRequest = null
+    }
+
+    fun isAutoTranslateEnabled(url: String?): Boolean {
+        val host = UrlUtils.extractNormalizedHost(url.orEmpty())
+        return host.isNotBlank() && autoTranslateHosts.contains(host)
+    }
+
+    fun setAutoTranslateEnabled(url: String?, enabled: Boolean) {
+        val host = UrlUtils.extractNormalizedHost(url.orEmpty())
+        if (host.isBlank()) return
+        if (enabled) {
+            autoTranslateHosts.add(host)
+        } else {
+            autoTranslateHosts.remove(host)
+        }
+    }
+
     val isInFullscreen: Boolean
         get() = fullscreenView != null
 
@@ -364,7 +390,6 @@ class BrowserTabManager(
         incognito: Boolean = activeTab.isIncognito,
     ): BrowserTab {
         if (switchToNew) {
-            captureActiveTabThumbnail()
             resetCapsuleScrollVisibility()
         }
         val tab = BrowserTab(
@@ -647,6 +672,10 @@ class BrowserTabManager(
         exitFullscreenIfOwnedBy(tab = tab, notifyWebView = true)
         if (tab.id == activeTabId) resetCapsuleScrollVisibility()
         tab.navigationEpoch++
+        onCancelTranslateRequested?.invoke(tab)
+        tab.isForeignPage = false
+        tab.isTranslated = false
+        tab.isTranslating = false
         flushCookiesIfNeeded(tab)
 
         val currentEntry = tab.activeEntry
@@ -884,6 +913,13 @@ class BrowserTabManager(
         targetUrl: String,
     ) {
         exitFullscreenIfOwnedBy(entry = entry, notifyWebView = true)
+        tab.navigationEpoch++
+        onCancelTranslateRequested?.invoke(tab)
+        setAutoTranslateEnabled(targetUrl, false)
+        setAutoTranslateEnabled(tab.url, false)
+        tab.isForeignPage = false
+        tab.isTranslated = false
+        tab.isTranslating = false
         entry.renderCrashCount = 0
         resumeEntryWebView(entry, forceRedraw = true)
         entry.isReloading = true
@@ -1767,6 +1803,10 @@ class BrowserTabManager(
 
                     if (tab.activeEntry === entry && !tab.isHomePage) {
                         tab.navigationEpoch++
+                        onCancelTranslateRequested?.invoke(tab)
+                        tab.isForeignPage = false
+                        tab.isTranslated = false
+                        tab.isTranslating = false
                         if (tab.id == activeTabId) {
                             resetCapsuleScrollVisibility()
                         }
@@ -1823,6 +1863,9 @@ class BrowserTabManager(
                             onHistoryRecorded(tab.addressBarTitle, url, matchedIcon)
                         }
                         faviconExtractor.extractAndFetchFavicon(tab, entry, view, url, tab.navigationEpoch)
+                        if (UrlUtils.isWebUrl(url)) {
+                            scheduleForeignPageDetection(tab, entry, view, tab.navigationEpoch)
+                        }
                     }
                     view.postDelayed(
                         {
@@ -1841,6 +1884,7 @@ class BrowserTabManager(
                 ) {
                     super.doUpdateVisitedHistory(view, url, isReload)
                     if (entry.webView !== view) return
+                    val previousUrl = entry.url
                     if (!url.isNullOrBlank()) {
                         val oldHost = UrlUtils.extractNormalizedHost(entry.url)
                         val newHost = UrlUtils.extractNormalizedHost(url)
@@ -1860,6 +1904,24 @@ class BrowserTabManager(
                             tab.title = entry.title
                         }
                         syncNavigationFlags(tab)
+
+                        // 处理 SPA 站内路由切换（不触发 onPageFinished）
+                        val nextUrl = url?.trim().orEmpty()
+                        val routeChanged = !isReload &&
+                            nextUrl.isNotBlank() &&
+                            nextUrl.substringBefore('#') != previousUrl.substringBefore('#')
+                        if (routeChanged && UrlUtils.isWebUrl(nextUrl)) {
+                            onCancelTranslateRequested?.invoke(tab)
+                            tab.isTranslated = false
+                            tab.isTranslating = false
+                            val epoch = tab.navigationEpoch
+                            view?.postDelayed(
+                                {
+                                    scheduleForeignPageDetection(tab, entry, view, epoch)
+                                },
+                                450L,
+                            )
+                        }
                     }
                 }
 
@@ -2035,7 +2097,56 @@ class BrowserTabManager(
                 )
                 popUncommittedEntryIfNeeded(tab, entry)
             }
+
+            WebContextMenuHelper.attachLongClickListener(this) { req ->
+                if (!isDestroyed) {
+                    pendingContextMenuRequest = req
+                }
+            }
         }
+    }
+
+    private fun scheduleForeignPageDetection(
+        tab: BrowserTab,
+        entry: TabPageEntry,
+        webView: WebView,
+        requestEpoch: Int,
+    ) {
+        fun runCheck(allowRetry: Boolean) {
+            if (isDestroyed ||
+                tab.isHomePage ||
+                tab.activeEntry !== entry ||
+                entry.webView !== webView ||
+                tab.navigationEpoch != requestEpoch
+            ) {
+                return
+            }
+            WebPageTranslator.detectIsForeignPage(webView) { isForeign ->
+                if (isDestroyed ||
+                    tab.isHomePage ||
+                    tab.activeEntry !== entry ||
+                    entry.webView !== webView ||
+                    tab.navigationEpoch != requestEpoch
+                ) {
+                    return@detectIsForeignPage
+                }
+                if (isForeign) {
+                    tab.isForeignPage = true
+                    if (isAutoTranslateEnabled(tab.url) && !tab.isTranslated && !tab.isTranslating) {
+                        onAutoTranslateRequested?.invoke(tab, requestEpoch)
+                    }
+                } else if (allowRetry) {
+                    webView.postDelayed({ runCheck(allowRetry = false) }, 800L)
+                } else {
+                    // 页面不需要翻译时关闭该页翻译态并隐藏指示器
+                    onCancelTranslateRequested?.invoke(tab)
+                    tab.isForeignPage = false
+                    tab.isTranslated = false
+                    tab.isTranslating = false
+                }
+            }
+        }
+        runCheck(allowRetry = true)
     }
 
     private fun commitCapturedFavicon(
